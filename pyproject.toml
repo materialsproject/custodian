@@ -50,7 +50,7 @@ matsci = [
     "pymatgen",
 ] # Error handlers and jobs for materials simulations, e.g., VASP, Nwchem, qchem, etc.
 gaussian = ["matplotlib", "pymatgen"]
-error-statistics = ["sentry-sdk>=0.8.0"]
+error-statistics = ["sentry-sdk>=1.0"]
 
 [project.scripts]
 cstdn = "custodian.cli.cstdn:main"

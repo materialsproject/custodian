@@ -56,9 +56,11 @@ if SENTRY_DSN:
     from getpass import getuser
 
     try:
-        sentry_sdk.set_user({"username": getuser()})
+        username = getuser()
     except Exception:
         pass
+    else:
+        sentry_sdk.set_user({"username": username})
 
     import socket
 

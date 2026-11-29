@@ -499,7 +499,7 @@ requires-dist = [
     { name = "pymatgen", marker = "extra == 'gaussian'" },
     { name = "pymatgen", marker = "extra == 'matsci'" },
     { name = "ruamel-yaml", specifier = ">=0.15.6" },
-    { name = "sentry-sdk", marker = "extra == 'error-statistics'", specifier = ">=0.8.0" },
+    { name = "sentry-sdk", marker = "extra == 'error-statistics'", specifier = ">=1.0" },
 ]
 provides-extras = ["matsci", "gaussian", "error-statistics"]
 
