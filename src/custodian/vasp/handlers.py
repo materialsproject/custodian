@@ -715,6 +715,9 @@ class VaspErrorHandler(ErrorHandler):
 
         if "coef" in self.errors:
             actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
+            chgcar = os.path.join(directory, "CHGCAR")
+            if vi["INCAR"].get("ICHARG", 0) in {0, 2} and os.path.isfile(chgcar) and os.path.getsize(chgcar) > 0:
+                actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
 
         if "brions" in self.errors:
             # Copy CONTCAR to POSCAR so we do not lose our progress.
