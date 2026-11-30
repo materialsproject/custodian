@@ -1,10 +1,9 @@
 [build-system]
-requires = ["setuptools", "wheel"]
+requires = ["setuptools>=77.0.0", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "custodian"
-version = "2026.10.21"
 description = "A simple JIT job management framework in Python."
 authors = [
     { name = "Janosh Riebesell", email = "janosh.riebesell@gmail.com" },
@@ -44,6 +43,7 @@ license = { text = "MIT" }
 requires-python = ">=3.12"
 
 dependencies = ["monty>=2026.7.16", "psutil", "ruamel.yaml>=0.15.6"]
+dynamic = ["version"]
 
 [project.optional-dependencies]
 matsci = [
@@ -63,6 +63,10 @@ converge_geometry = "custodian.cli.converge_geometry:main"
 Docs = "https://materialsproject.github.io/custodian"
 Repo = "https://github.com/materialsproject/custodian"
 Package = "https://pypi.org/project/custodian"
+
+[tool.setuptools_scm]
+tag_regex = '^v(?P<version>\d{4}\.\d{1,2}\.\d{1,2})$'
+version_scheme = "no-guess-dev"
 
 [tool.setuptools.packages.find]
 where = ["src"]

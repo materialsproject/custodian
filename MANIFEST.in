@@ -1,0 +1,7 @@
+# setuptools-scm includes every git-tracked file in the sdist by default.
+# Prune everything not needed to build/install the package.
+prune tests
+prune docs
+prune .github
+exclude .editorconfig .gitattributes .gitignore .pre-commit-config.yaml .python-version
+exclude tasks.py uv.lock

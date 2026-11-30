@@ -25,6 +25,11 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
+        with:
+          # Build the published release from its tag so setuptools-scm can
+          # derive the distribution version from that tag.
+          ref: ${{ github.event.release.tag_name || github.sha }}
+          fetch-depth: 0
 
       - name: Install uv.
         uses: astral-sh/setup-uv@v5
