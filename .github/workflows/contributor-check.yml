@@ -13,8 +13,14 @@ permissions:
 
 jobs:
   check-contributor:
-    # Bots (Dependabot, pre-commit.ci, ...) are trusted: skip them so their PRs get no comment or failing check.
-    if: github.event.pull_request.user.type != 'Bot'
+    # Skip trusted authors so their PRs get no comment or failing check:
+    # - Bots (Dependabot, pre-commit.ci, ...).
+    # - Owners, org members and collaborators, read from the event payload. The action's own trusted-orgs check
+    #   queries membersWithRole, which GITHUB_TOKEN cannot read, so it never matches; the action then fetches the
+    #   author's full GitHub history and crashes if any of it is in an org with an IP allow list (#488).
+    if: >-
+      github.event.pull_request.user.type != 'Bot' &&
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
