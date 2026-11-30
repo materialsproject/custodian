@@ -1567,9 +1567,9 @@ class NonConvergingErrorHandlerTest(MatSciTest):
     ("initial", "chgcar", "expected"),
     [
         ({}, b"charge density", {"ICHARG": 1}),
-        ({"ICHARG": 0, "ISTART": 1}, b"charge density", {"ICHARG": 1}),
+        ({"ICHARG": 0}, b"charge density", {"ICHARG": 1}),
         ({"ICHARG": 2}, b"charge density", {"ICHARG": 1}),
-        ({"ICHARG": 11, "ISTART": 3}, b"charge density", {"ICHARG": 11}),
+        ({"ICHARG": 11}, b"charge density", {"ICHARG": 11}),
         ({"ICHARG": 5}, b"charge density", {"ICHARG": 5}),
         ({"ICHARG": 2}, b"", {"ICHARG": 2}),
         ({}, None, {}),

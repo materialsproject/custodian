@@ -994,13 +994,13 @@ class VaspErrorHandler(ErrorHandler):
             actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
             chgcar = os.path.join(directory, "CHGCAR")
             delete_chgcar = {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}}
-            if delete_chgcar not in actions and os.path.isfile(chgcar) and os.path.getsize(chgcar) > 0:
-                incar = vi["INCAR"]
-                if incar.get("ICHARG", 0) in {0, 2}:
-                    actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
-                # Let VASP default to ISTART=0 for this run and use future WAVECARs normally.
-                if incar.get("ISTART", 0) != 0:
-                    actions.append({"dict": "INCAR", "action": {"_unset": {"ISTART": 1}}})
+            if (
+                vi["INCAR"].get("ICHARG", 0) in {0, 2}
+                and delete_chgcar not in actions
+                and os.path.isfile(chgcar)
+                and os.path.getsize(chgcar) > 0
+            ):
+                actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
 
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": list(self.errors), "actions": actions}
