@@ -8,7 +8,7 @@ nav_exclude: true
 
 This module implements basic kinds of jobs for Nwchem runs.
 
-## *class* custodian.nwchem.jobs.NwchemJob(nwchem_cmd, input_file=’mol.nw’, output_file=’mol.nwout’, gzipped=False, backup=True, settings_override=None)
+## *class* custodian.nwchem.jobs.NwchemJob(nwchem_cmd, input_file=’mol.nw’, output_file=’mol.nwout’, backup=True, settings_override=None)
 
 Bases: [`Job`](custodian.custodian.md#custodian.custodian.Job)
 
@@ -25,14 +25,12 @@ Initializes a basic NwChem job.
   * **backup** (*bool*) – Whether to backup the initial input files. If True,
     the input files will be copied with a “.orig” appended.
     Defaults to True.
-  * **gzipped** (*bool*) – Deprecated. Please use the Custodian class’s
-    gzipped_output option instead.
   * **settings_override** (         *[**dict**]*) – An ansible style list of dict to override changes.
     #TODO: Not implemented yet.
 
 ### postprocess()
 
-Renaming or gzipping as needed.
+Leave output files in place; Custodian handles output compression.
 
 ### run()
 
