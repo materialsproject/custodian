@@ -6,6 +6,15 @@ nav_order: 2
 
 # Change Log
 
+## 2026.11.30
+* **Breaking:** Python 3.11 support dropped; custodian now requires Python >= 3.12.
+* PR #488 from @Andrew-S-Rosen (#488)
+    `coef` error: after deleting the unreadable WAVECAR, set ICHARG = 1 when a nonempty CHGCAR exists and ICHARG was unset, 0 or 2, so the restart reuses the charge density. Explicit modes such as ICHARG = 11 are preserved.
+* PR #485 from @yhliang12 (#485)
+    `VaspErrorHandler`: the `auto_nbands` check no longer crashes the job when OUTCAR is still being written; the `load_outcar()` call is guarded like `WalltimeHandler`'s. Closes #484.
+* PR #483 from @matthewkuner (#483)
+    Detect the VASP 6 boxed `GENERATE_KPOINTS_TRANS` error, which wraps over two lines and was previously missed. `VaspErrorHandler` now also handles `kpoints_trans` (ISYM = 0 while ISYM > 0, otherwise unrecoverable), and `StdErrHandler` reuses its pattern.
+
 ## 2026.10.21
 * **Behavior changes:** `run_interrupted` now enforces `max_errors`/`max_errors_per_job`; terminating monitors now kill jobs that do not override `terminate()`; `FileActions.file_modify` `"owners"` takes a `(uid, gid)` tuple; `WalltimeHandler` parses `SBATCH_TIMELIMIT` in Slurm time formats instead of as integer seconds.
 * PR #465 from @shyuep (#465)
