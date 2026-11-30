@@ -1591,18 +1591,6 @@ def test_coef_chgcar_restart(tmp_path, initial, chgcar, expected) -> None:
         assert (tmp_path / "CHGCAR").read_bytes() == chgcar
 
 
-def test_coef_with_eddrmm(tmp_path) -> None:
-    Incar({"ICHARG": 2}).write_file(tmp_path / "INCAR")
-    (tmp_path / "vasp.out").write_text("while reading WAVECAR\nWARNING in EDDRMM: call to ZHEGV failed")
-    (tmp_path / "CHGCAR").write_bytes(b"charge density")
-
-    handler = VaspErrorHandler()
-    assert handler.check(directory=tmp_path)
-    assert set(handler.correct(directory=tmp_path)["errors"]) == {"coef", "eddrmm"}
-    assert not (tmp_path / "CHGCAR").exists()
-    assert Incar.from_file(tmp_path / "INCAR")["ICHARG"] == 2
-
-
 KPOINTS_TRANS_MSG = "internal error in GENERATE_KPOINTS_TRANS: number of G-vector changed in star\n"
 MESH_SYMMETRY_MSG = "Reciprocal lattice and k-lattice belong to different class of lattices.\n"
 

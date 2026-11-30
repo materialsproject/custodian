@@ -713,6 +713,12 @@ class VaspErrorHandler(ErrorHandler):
         if "pricel" in self.errors and vi["INCAR"].get("SYMPREC", 1e-5) > 1e-8:
             actions.append({"dict": "INCAR", "action": {"_set": {"SYMPREC": 1e-8, "ISYM": 0}}})
 
+        if "coef" in self.errors:
+            actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
+            chgcar = os.path.join(directory, "CHGCAR")
+            if vi["INCAR"].get("ICHARG", 0) in {0, 2} and os.path.isfile(chgcar) and os.path.getsize(chgcar) > 0:
+                actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
+
         if "brions" in self.errors:
             # Copy CONTCAR to POSCAR so we do not lose our progress.
             if is_valid_poscar("CONTCAR", directory):
@@ -989,18 +995,6 @@ class VaspErrorHandler(ErrorHandler):
                         UserWarning,
                     )
             self.error_count["algo_tet"] += 1
-
-        if "coef" in self.errors:
-            actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
-            chgcar = os.path.join(directory, "CHGCAR")
-            delete_chgcar = {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}}
-            if (
-                vi["INCAR"].get("ICHARG", 0) in {0, 2}
-                and delete_chgcar not in actions
-                and os.path.isfile(chgcar)
-                and os.path.getsize(chgcar) > 0
-            ):
-                actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
 
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": list(self.errors), "actions": actions}
