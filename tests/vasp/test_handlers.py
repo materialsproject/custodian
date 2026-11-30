@@ -1563,6 +1563,34 @@ class NonConvergingErrorHandlerTest(MatSciTest):
         assert h2.output_filename == "OSZICAR_random"
 
 
+@pytest.mark.parametrize(
+    ("initial", "chgcar", "expected"),
+    [
+        ({}, b"charge density", {"ICHARG": 1}),
+        ({"ICHARG": 0}, b"charge density", {"ICHARG": 1}),
+        ({"ICHARG": 2}, b"charge density", {"ICHARG": 1}),
+        ({"ICHARG": 11}, b"charge density", {"ICHARG": 11}),
+        ({"ICHARG": 5}, b"charge density", {"ICHARG": 5}),
+        ({"ICHARG": 2}, b"", {"ICHARG": 2}),
+        ({}, None, {}),
+    ],
+)
+def test_coef_chgcar_restart(tmp_path, initial, chgcar, expected) -> None:
+    Incar(initial).write_file(tmp_path / "INCAR")
+    shutil.copy(f"{TEST_FILES}/vasp6.coef", tmp_path / "vasp.out")
+    (tmp_path / "WAVECAR").touch()
+    if chgcar is not None:
+        (tmp_path / "CHGCAR").write_bytes(chgcar)
+
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    assert handler.correct(directory=tmp_path)["errors"] == ["coef"]
+    assert not (tmp_path / "WAVECAR").exists()
+    assert Incar.from_file(tmp_path / "INCAR") == expected
+    if chgcar is not None:
+        assert (tmp_path / "CHGCAR").read_bytes() == chgcar
+
+
 KPOINTS_TRANS_MSG = "internal error in GENERATE_KPOINTS_TRANS: number of G-vector changed in star\n"
 MESH_SYMMETRY_MSG = "Reciprocal lattice and k-lattice belong to different class of lattices.\n"
 
