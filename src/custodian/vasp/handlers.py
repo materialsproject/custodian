@@ -2130,14 +2130,16 @@ class WalltimeHandler(ErrorHandler):
 
 class CheckpointHandler(ErrorHandler):
     """
-    This is not an error handler per se, but rather a checkpointer. What this
-    does is that every X seconds, a STOPCAR and CHKPT will be written. This
-    forces VASP to stop at the end of the next ionic step. The files are then
-    copied into a subdir, and then the job is restarted. To use this proper,
-    max_errors in Custodian must be set to a very high value, and you
-    probably wouldn't want to use any standard VASP error handlers. The
-    checkpoint will be stored in subdirs chk_#. This should be used in
-    combination with the StoppedRunHandler.
+    Checkpoint a long VASP run at a fixed interval.
+
+    Every `interval` seconds, this handler writes a STOPCAR and a chkpt.yaml
+    file. The STOPCAR makes VASP stop at the end of the next ionic step. The
+    chkpt.yaml file records the checkpoint index. The StoppedRunHandler then
+    archives the run and restarts it, so use the two handlers together.
+
+    Custodian counts each checkpoint as two errors, one for each handler, so
+    set max_errors to a high value. Avoid combining these two handlers with
+    the standard VASP error handlers.
     """
 
     is_monitor = True
@@ -2193,20 +2195,18 @@ class CheckpointHandler(ErrorHandler):
 
 class StoppedRunHandler(ErrorHandler):
     """
-    This is not an error handler per se, but rather a checkpointer. What this
-    does is that every X seconds, a STOPCAR will be written. This forces VASP to
-    stop at the end of the next ionic step. The files are then copied into a
-    subdir, and then the job is restarted. To use this proper, max_errors in
-    Custodian must be set to a very high value, and you probably wouldn't
-    want to use any standard VASP error handlers. The checkpoint will be
-    stored in subdirs chk_#. This should be used in combination with the
-    StoppedRunHandler.
+    Restart a VASP run that the CheckpointHandler stopped.
+
+    After VASP exits, this handler looks for the chkpt.yaml file that the
+    CheckpointHandler writes. If it finds one, it archives the run directory
+    as vasp.chk.<index>.tar.gz and copies CONTCAR to POSCAR when CONTCAR is a
+    valid structure. Custodian then restarts the job from that POSCAR. See
+    the CheckpointHandler for how to set max_errors.
     """
 
     is_monitor = False
 
-    # The CheckpointHandler should not terminate as we want VASP to terminate
-    # itself naturally with the STOPCAR.
+    # VASP should stop itself through the STOPCAR, so this handler shouldn't terminate it.
     is_terminating = False
 
     def __init__(self) -> None:
