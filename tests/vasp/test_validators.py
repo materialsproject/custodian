@@ -33,6 +33,13 @@ class TestVasprunXMLValidator:
         shutil.copy(f"{TEST_FILES}/unconverged/vasprun.xml.electronic", "vasprun.xml")
         assert not handler.check()
 
+    @pytest.mark.parametrize(("lpard", "has_error"), [(".TRUE.", False), (".FALSE.", True)])
+    def test_partial_charge_run(self, tmp_path, lpard, has_error) -> None:
+        (tmp_path / "INCAR").write_text(f"LPARD = {lpard}\n")
+        (tmp_path / "vasprun.xml").write_text("<modeling></modeling>")
+
+        assert VasprunXMLValidator().check(directory=tmp_path) is has_error
+
     def test_as_dict(self) -> None:
         handler = VasprunXMLValidator()
         dct = handler.as_dict()

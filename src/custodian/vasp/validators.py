@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from collections import deque
+from contextlib import suppress
 
 from pymatgen.io.vasp import Chgcar, Incar
 
@@ -13,7 +14,7 @@ from custodian.vasp.io import load_outcar, load_vasprun
 
 
 class VasprunXMLValidator(Validator):
-    """Checks that a valid vasprun.xml was generated."""
+    """Checks that a valid vasprun.xml was generated, except for LPARD runs."""
 
     def __init__(self, output_file: str = "vasp.out", stderr_file: str = "std_err.txt") -> None:
         """
@@ -32,6 +33,11 @@ class VasprunXMLValidator(Validator):
         try:
             load_vasprun(os.path.join(directory, "vasprun.xml"))
         except Exception:
+            # Partial charge calculations omit the usual calculation data from vasprun.xml.
+            with suppress(OSError, ValueError):
+                if Incar.from_file(os.path.join(directory, "INCAR")).get("LPARD") is True:
+                    return False
+
             exception_context: dict[str, str | float] = {}
 
             if os.path.isfile(os.path.join(directory, self.output_file)):
