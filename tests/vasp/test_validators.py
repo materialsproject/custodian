@@ -1,6 +1,7 @@
 import logging
 import shutil
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -36,9 +37,10 @@ class TestVasprunXMLValidator:
     @pytest.mark.parametrize(("lpard", "has_error"), [(".TRUE.", False), (".FALSE.", True)])
     def test_partial_charge_run(self, tmp_path, lpard, has_error) -> None:
         (tmp_path / "INCAR").write_text(f"LPARD = {lpard}\n")
-        (tmp_path / "vasprun.xml").write_text("<modeling></modeling>")
 
-        assert VasprunXMLValidator().check(directory=tmp_path) is has_error
+        with patch("custodian.vasp.validators.load_vasprun", side_effect=ValueError) as load_vasprun:
+            assert VasprunXMLValidator().check(directory=tmp_path) is has_error
+        assert load_vasprun.call_count == int(has_error)
 
     def test_as_dict(self) -> None:
         handler = VasprunXMLValidator()

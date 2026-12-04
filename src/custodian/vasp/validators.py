@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 from collections import deque
-from contextlib import suppress
 
 from pymatgen.io.vasp import Chgcar, Incar
 
@@ -30,14 +29,14 @@ class VasprunXMLValidator(Validator):
 
     def check(self, directory="./") -> bool:
         """Check for errors."""
+        # Partial charge calculations omit the usual calculation data from vasprun.xml.
+        incar_path = os.path.join(directory, "INCAR")
+        if os.path.isfile(incar_path) and Incar.from_file(incar_path).get("LPARD") is True:
+            return False
+
         try:
             load_vasprun(os.path.join(directory, "vasprun.xml"))
         except Exception:
-            # Partial charge calculations omit the usual calculation data from vasprun.xml.
-            with suppress(OSError, ValueError):
-                if Incar.from_file(os.path.join(directory, "INCAR")).get("LPARD") is True:
-                    return False
-
             exception_context: dict[str, str | float] = {}
 
             if os.path.isfile(os.path.join(directory, self.output_file)):
