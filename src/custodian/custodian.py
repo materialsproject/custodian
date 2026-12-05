@@ -6,9 +6,12 @@ ErrorHandlers and Jobs.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import hashlib
 import logging
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -378,12 +381,15 @@ class Custodian:
             MaxCorrectionsPerHandlerError: if max_errors_per_handler is reached
         """
         original_directory = self.directory
+        cwd = os.getcwd()
         with ScratchDir(
             self.scratch_dir,
             create_symbolic_link=True,
             copy_to_current_on_exit=True,
             copy_from_current_on_enter=True,
         ) as temp_dir:
+            use_scratch = os.path.abspath(temp_dir) != os.path.abspath(cwd)
+            initial_scratch_files = _snapshot_files(temp_dir) if use_scratch else {}
             if self.scratch_dir:
                 self.directory = temp_dir  # reset self.directory to the temp_dir
             self.total_errors = 0
@@ -417,6 +423,8 @@ class Custodian:
                 logger.info(f"Run ended at {end}.")
                 run_time = end - start
                 logger.info(f"Run completed. Total time taken = {run_time}.")
+                if use_scratch:
+                    _prune_stale_scratch_files(temp_dir, cwd, initial_scratch_files)
                 if self.gzipped_output:
                     gzip_dir(self.directory)
 
@@ -988,3 +996,69 @@ class MaxCorrectionsPerHandlerError(CustodianError):
         super().__init__(message, raises)
         self.max_errors_per_handler = max_errors_per_handler
         self.handler = handler
+
+
+_SLURM_LOG_RE = re.compile(r"^slurm-[\w.-]+\.(?:out|err)$")
+_MAX_HASH_SIZE = 1_048_576
+
+
+def _file_digest(path: str, size: int) -> bytes | None:
+    if size > _MAX_HASH_SIZE:
+        return None
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).digest()
+
+
+def _snapshot_files(root: str) -> dict[str, tuple[int, int, bytes | None]]:
+    """Record ``{relpath: (mtime_ns, size, sha256_or_none)}`` for regular files under ``root``."""
+    snapshot: dict[str, tuple[int, int, bytes | None]] = {}
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        with contextlib.suppress(FileNotFoundError), os.scandir(current) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    with contextlib.suppress(OSError):
+                        st = entry.stat(follow_symlinks=False)
+                        rel = os.path.relpath(entry.path, root)
+                        snapshot[rel] = (st.st_mtime_ns, st.st_size, _file_digest(entry.path, st.st_size))
+    return snapshot
+
+
+def _prune_stale_scratch_files(
+    temp_dir: str,
+    cwd: str,
+    initial_files: dict[str, tuple[int, int, bytes | None]],
+) -> None:
+    """Remove scratch copies that were untouched in ``temp_dir`` while updated in ``cwd`` (or active Slurm logs)."""
+    for rel, (init_mtime_ns, init_size, init_digest) in initial_files.items():
+        scratch_path = os.path.join(temp_dir, rel)
+        try:
+            scratch_st = os.stat(scratch_path, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+
+        if scratch_st.st_size != init_size:
+            continue
+        if scratch_st.st_mtime_ns != init_mtime_ns:
+            if init_digest is None or _file_digest(scratch_path, scratch_st.st_size) != init_digest:
+                continue
+        elif init_digest is not None and _file_digest(scratch_path, scratch_st.st_size) != init_digest:
+            continue
+
+        cwd_path = os.path.join(cwd, rel)
+        try:
+            cwd_st = os.stat(cwd_path, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+
+        cwd_changed = cwd_st.st_size != init_size or cwd_st.st_mtime_ns != init_mtime_ns
+        if not cwd_changed and init_digest is not None:
+            cwd_changed = _file_digest(cwd_path, cwd_st.st_size) != init_digest
+
+        is_slurm_log = os.path.dirname(rel) == "" and bool(_SLURM_LOG_RE.match(rel))
+        if cwd_changed or is_slurm_log:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(scratch_path)
