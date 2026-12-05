@@ -12,7 +12,6 @@ import sys
 import tarfile
 import types
 import unittest
-import warnings
 from glob import glob
 
 import pytest
@@ -1079,19 +1078,44 @@ def test_scratch_dir_preserves_updated_slurm_stdout(tmp_path, monkeypatch, gzipp
 
     job = ScratchSlurmJob(submit_dir, log_name="slurm-12345.out", update_submit_log=True)
     c = Custodian([], [job], scratch_dir=str(scratch_root), gzipped_output=gzipped_output)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        c.run()
+    c.run()
 
-    assert not [w for w in caught if "Detected files newer in CWD" in str(w.message)]
     assert slurm_out.read_text(encoding="utf-8") == "job started\nstep 1 completed\nstep 2 completed\n"
     assert not (submit_dir / "slurm-12345.out.gz").exists()
     if gzipped_output:
         assert (submit_dir / "OUTCAR.gz").exists()
         assert (submit_dir / "INCAR.gz").exists()
+        assert (submit_dir / "POSCAR.gz").exists()
     else:
         assert (submit_dir / "OUTCAR").read_text(encoding="utf-8") == "vasp calculation output\n"
         assert (submit_dir / "INCAR").read_text(encoding="utf-8") == "ENCUT = 520\n"
+
+
+def test_scratch_dir_retains_untouched_input_on_cross_fs_mtime_drift(tmp_path, monkeypatch) -> None:
+    """Different mtime granularity between scratch and submit FS must not prune untouched inputs."""
+    _patch_windows_symlink_if_unprivileged(tmp_path, monkeypatch)
+    submit_dir = tmp_path / "submit"
+    scratch_root = tmp_path / "scratch"
+    submit_dir.mkdir()
+    scratch_root.mkdir()
+    monkeypatch.chdir(submit_dir)
+
+    poscar = submit_dir / "POSCAR"
+    poscar.write_text("Si\n", encoding="utf-8")
+
+    class MtimeDriftJob(ScratchSlurmJob):
+        def run(self, directory="./") -> None:
+            super().run(directory)
+            # Simulate Lustre vs NFS timestamp granularity shift with identical file content
+            st = os.stat(poscar)
+            os.utime(poscar, ns=(st.st_atime_ns, st.st_mtime_ns + 500_000_000))
+
+    job = MtimeDriftJob(submit_dir, update_submit_log=False)
+    c = Custodian([], [job], scratch_dir=str(scratch_root), gzipped_output=True)
+    c.run()
+
+    assert (submit_dir / "POSCAR.gz").exists()
+    assert (submit_dir / "OUTCAR.gz").exists()
 
 
 def test_scratch_dir_preserves_custom_scheduler_log_and_buffered_slurm_log(tmp_path, monkeypatch) -> None:

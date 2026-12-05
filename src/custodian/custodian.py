@@ -169,8 +169,14 @@ class Custodian:
                 mechanisms. A symbolic link is created during the course of
                 the run in the working directory called "scratch_link" as
                 users may want to sometimes check the output during the
-                course of a run. If this is None (the default), the run is
-                performed in the current working directory.
+                course of a run. Files left untouched in scratch that changed
+                in the submit directory during the run (as well as top-level
+                ``slurm-*.out`` / ``slurm-*.err`` scheduler logs; other
+                scheduler logs such as PBS/LSF are preserved when updated in
+                the submit directory) are removed from scratch before copying
+                back so newer submit-directory copies are not overwritten. If
+                this is None (the default), the run is performed in the current
+                working directory.
             gzipped_output (bool): Whether to gzip the final output to save
                 space. Defaults to False.
             checkpoint (bool):  Whether to checkpoint after each successful Job.
@@ -1042,10 +1048,9 @@ def _prune_stale_scratch_files(
 
         if scratch_st.st_size != init_size:
             continue
-        if scratch_st.st_mtime_ns != init_mtime_ns:
-            if init_digest is None or _file_digest(scratch_path, scratch_st.st_size) != init_digest:
-                continue
-        elif init_digest is not None and _file_digest(scratch_path, scratch_st.st_size) != init_digest:
+        if scratch_st.st_mtime_ns != init_mtime_ns and (
+            init_digest is None or _file_digest(scratch_path, scratch_st.st_size) != init_digest
+        ):
             continue
 
         cwd_path = os.path.join(cwd, rel)
@@ -1054,9 +1059,12 @@ def _prune_stale_scratch_files(
         except FileNotFoundError:
             continue
 
-        cwd_changed = cwd_st.st_size != init_size or cwd_st.st_mtime_ns != init_mtime_ns
-        if not cwd_changed and init_digest is not None:
-            cwd_changed = _file_digest(cwd_path, cwd_st.st_size) != init_digest
+        if cwd_st.st_size != init_size:
+            cwd_changed = True
+        elif cwd_st.st_mtime_ns != init_mtime_ns:
+            cwd_changed = True if init_digest is None else _file_digest(cwd_path, cwd_st.st_size) != init_digest
+        else:
+            cwd_changed = False
 
         is_slurm_log = os.path.dirname(rel) == "" and bool(_SLURM_LOG_RE.match(rel))
         if cwd_changed or is_slurm_log:
