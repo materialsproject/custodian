@@ -1026,3 +1026,116 @@ def test_terminating_monitor_kills_job_without_terminate_override(workdir) -> No
     assert len(job.procs) == 2
     # The first process should have been killed by the monitor, not run to a clean exit.
     assert job.procs[0].returncode != 0
+
+
+class ScratchSlurmJob(Job):
+    """Simulates a job run inside scratch_dir while Slurm updates slurm-*.out in submit_dir."""
+
+    def __init__(self, submit_dir, log_name="slurm-12345.out", update_submit_log=True) -> None:
+        self.submit_dir = submit_dir
+        self.log_name = log_name
+        self.update_submit_log = update_submit_log
+
+    def setup(self, directory="./") -> None:
+        with open(os.path.join(directory, "INCAR"), "w", encoding="utf-8") as fh:
+            fh.write("ENCUT = 520\n")
+
+    def run(self, directory="./") -> None:
+        with open(os.path.join(directory, "OUTCAR"), "w", encoding="utf-8") as fh:
+            fh.write("vasp calculation output\n")
+        if self.update_submit_log:
+            with open(os.path.join(self.submit_dir, self.log_name), "a", encoding="utf-8") as fh:
+                fh.write("step 1 completed\nstep 2 completed\n")
+
+    def postprocess(self, directory="./") -> None:
+        pass
+
+
+def _patch_windows_symlink_if_unprivileged(tmp_path, monkeypatch) -> None:
+    probe_target = tmp_path / "_symlink_probe_target"
+    probe_link = tmp_path / "_symlink_probe_link"
+    probe_target.mkdir(exist_ok=True)
+    try:
+        os.symlink(probe_target, probe_link)
+        os.remove(probe_link)
+    except OSError:
+        monkeypatch.setattr("monty.tempfile.os.symlink", lambda *_a, **_kw: None)
+
+
+@pytest.mark.parametrize("gzipped_output", [False, True])
+def test_scratch_dir_preserves_updated_slurm_stdout(tmp_path, monkeypatch, gzipped_output) -> None:
+    _patch_windows_symlink_if_unprivileged(tmp_path, monkeypatch)
+    submit_dir = tmp_path / "submit"
+    scratch_root = tmp_path / "scratch"
+    submit_dir.mkdir()
+    scratch_root.mkdir()
+    monkeypatch.chdir(submit_dir)
+
+    slurm_out = submit_dir / "slurm-12345.out"
+    slurm_out.write_text("job started\n", encoding="utf-8")
+    (submit_dir / "INCAR").write_text("ENCUT = 400\n", encoding="utf-8")
+    (submit_dir / "POSCAR").write_text("Si\n", encoding="utf-8")
+
+    job = ScratchSlurmJob(submit_dir, log_name="slurm-12345.out", update_submit_log=True)
+    c = Custodian([], [job], scratch_dir=str(scratch_root), gzipped_output=gzipped_output)
+    c.run()
+
+    assert slurm_out.read_text(encoding="utf-8") == "job started\nstep 1 completed\nstep 2 completed\n"
+    assert not (submit_dir / "slurm-12345.out.gz").exists()
+    if gzipped_output:
+        assert (submit_dir / "OUTCAR.gz").exists()
+        assert (submit_dir / "INCAR.gz").exists()
+        assert (submit_dir / "POSCAR.gz").exists()
+    else:
+        assert (submit_dir / "OUTCAR").read_text(encoding="utf-8") == "vasp calculation output\n"
+        assert (submit_dir / "INCAR").read_text(encoding="utf-8") == "ENCUT = 520\n"
+
+
+def test_scratch_dir_retains_untouched_input_on_cross_fs_mtime_drift(tmp_path, monkeypatch) -> None:
+    """Different mtime granularity between scratch and submit FS must not prune untouched inputs."""
+    _patch_windows_symlink_if_unprivileged(tmp_path, monkeypatch)
+    submit_dir = tmp_path / "submit"
+    scratch_root = tmp_path / "scratch"
+    submit_dir.mkdir()
+    scratch_root.mkdir()
+    monkeypatch.chdir(submit_dir)
+
+    poscar = submit_dir / "POSCAR"
+    poscar.write_text("Si\n", encoding="utf-8")
+
+    class MtimeDriftJob(ScratchSlurmJob):
+        def run(self, directory="./") -> None:
+            super().run(directory)
+            # Simulate Lustre vs NFS timestamp granularity shift with identical file content
+            st = os.stat(poscar)
+            os.utime(poscar, ns=(st.st_atime_ns, st.st_mtime_ns + 500_000_000))
+
+    job = MtimeDriftJob(submit_dir, update_submit_log=False)
+    c = Custodian([], [job], scratch_dir=str(scratch_root), gzipped_output=True)
+    c.run()
+
+    assert (submit_dir / "POSCAR.gz").exists()
+    assert (submit_dir / "OUTCAR.gz").exists()
+
+
+def test_scratch_dir_preserves_custom_scheduler_log_and_buffered_slurm_log(tmp_path, monkeypatch) -> None:
+    _patch_windows_symlink_if_unprivileged(tmp_path, monkeypatch)
+    submit_dir = tmp_path / "submit"
+    scratch_root = tmp_path / "scratch"
+    submit_dir.mkdir()
+    scratch_root.mkdir()
+    monkeypatch.chdir(submit_dir)
+
+    custom_log = submit_dir / "pbs_job.o999"
+    custom_log.write_text("initial\n", encoding="utf-8")
+    buffered_slurm = submit_dir / "slurm-99999.err"
+    buffered_slurm.write_text("", encoding="utf-8")
+
+    job = ScratchSlurmJob(submit_dir, log_name="pbs_job.o999", update_submit_log=True)
+    c = Custodian([], [job], scratch_dir=str(scratch_root), gzipped_output=True)
+    c.run()
+
+    assert custom_log.read_text(encoding="utf-8") == "initial\nstep 1 completed\nstep 2 completed\n"
+    assert not (submit_dir / "pbs_job.o999.gz").exists()
+    assert buffered_slurm.exists()
+    assert not (submit_dir / "slurm-99999.err.gz").exists()
