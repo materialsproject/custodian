@@ -6,6 +6,11 @@ nav_order: 2
 
 # Change Log
 
+## Unreleased
+
+* **Breaking:** Remove `ScanMetalHandler` (deprecated since 2023-11-03); use `KspacingMetalHandler` instead.
+* **Breaking:** Remove `NwchemJob.gzipped` (deprecated since 2014-01-22); use `Custodian(gzipped_output=True)` instead. Positional callers must omit the old `gzipped` argument before `backup`.
+
 ## 2026.11.30
 * **Breaking:** Python 3.11 support dropped; custodian now requires Python >= 3.12.
 * PR #488 from @Andrew-S-Rosen (#488)

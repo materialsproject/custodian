@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from custodian import Custodian
 from custodian.nwchem.jobs import NwchemJob
 from tests.conftest import TEST_FILES
 
@@ -40,18 +41,16 @@ def test_init_defaults() -> None:
     assert job.input_file == "mol.nw"
     assert job.output_file == "mol.nwout"
     assert job.backup is True
-    assert job.gzipped is False
     assert job.settings_override is None
 
 
 def test_as_from_dict() -> None:
-    job = NwchemJob(["mpirun", "nwchem"], input_file=INPUT, output_file="out.nwout", gzipped=True, backup=False)
+    job = NwchemJob(["mpirun", "nwchem"], input_file=INPUT, output_file="out.nwout", backup=False)
     job2 = NwchemJob.from_dict(job.as_dict())
     assert isinstance(job2, NwchemJob)
     assert job2.nwchem_cmd == ["mpirun", "nwchem"]
     assert job2.input_file == INPUT
     assert job2.output_file == "out.nwout"
-    assert job2.gzipped is True
     assert job2.backup is False
 
 
@@ -107,26 +106,19 @@ def test_run_writes_output_into_directory(tmp_path, monkeypatch, mock_popen) -> 
     assert (run / "mol.nwout").exists()
 
 
-def test_postprocess_gzipped(run_dir) -> None:
-    (run_dir / "mol.nwout").write_text("output\n")
-    NwchemJob(["nwchem"], input_file=INPUT, gzipped=True).postprocess()
-    assert sorted(p.name for p in run_dir.iterdir()) == [f"{INPUT}.gz", "mol.nwout.gz"]
-    with gzip.open(run_dir / "mol.nwout.gz", "rt") as file:
-        assert file.read() == "output\n"
-
-
-def test_postprocess_gzipped_with_directory(tmp_path, monkeypatch) -> None:
-    run = tmp_path / "run"
-    run.mkdir()
-    (run / "mol.nwout").write_text("output\n")
-    (tmp_path / "untouched.txt").write_text("x")
-    monkeypatch.chdir(tmp_path)
-    NwchemJob(["nwchem"], gzipped=True).postprocess(directory=str(run))
-    assert [p.name for p in run.iterdir()] == ["mol.nwout.gz"]
-    assert (tmp_path / "untouched.txt").exists()
-
-
-def test_postprocess_not_gzipped(run_dir) -> None:
+def test_postprocess_preserves_files(run_dir) -> None:
     (run_dir / "mol.nwout").write_text("output\n")
     NwchemJob(["nwchem"], input_file=INPUT).postprocess()
     assert sorted(p.name for p in run_dir.iterdir()) == [INPUT, "mol.nwout"]
+
+
+def test_custodian_gzipped_output(run_dir, monkeypatch) -> None:
+    def fake_run(self, directory="./"):
+        (Path(directory) / self.output_file).write_text("nwchem output\n")
+
+    monkeypatch.setattr(NwchemJob, "run", fake_run)
+    job = NwchemJob(["nwchem"], input_file=INPUT)
+    Custodian([], [job], gzipped_output=True, directory=str(run_dir)).run()
+    assert not (run_dir / "mol.nwout").exists()
+    with gzip.open(run_dir / "mol.nwout.gz", "rt") as file:
+        assert file.read() == "nwchem output\n"

@@ -5,7 +5,6 @@ import shutil
 import subprocess
 
 from monty.io import zopen
-from monty.shutil import gzip_dir
 
 from custodian.custodian import Job
 
@@ -25,7 +24,6 @@ class NwchemJob(Job):
         nwchem_cmd,
         input_file="mol.nw",
         output_file="mol.nwout",
-        gzipped=False,
         backup=True,
         settings_override=None,
     ) -> None:
@@ -40,8 +38,6 @@ class NwchemJob(Job):
             backup (bool): Whether to backup the initial input files. If True,
                 the input files will be copied with a ".orig" appended.
                 Defaults to True.
-            gzipped (bool): Deprecated. Please use the Custodian class's
-                gzipped_output option instead.
             settings_override ([dict]):
                 An ansible style list of dict to override changes.
                 #TODO: Not implemented yet.
@@ -50,7 +46,6 @@ class NwchemJob(Job):
         self.input_file = input_file
         self.output_file = output_file
         self.backup = backup
-        self.gzipped = gzipped
         self.settings_override = settings_override
 
     def setup(self, directory="./") -> None:
@@ -64,6 +59,4 @@ class NwchemJob(Job):
             return subprocess.Popen([*self.nwchem_cmd, self.input_file], cwd=directory, stdout=fout)  # pylint: disable=R1732
 
     def postprocess(self, directory="./") -> None:
-        """Renaming or gzipping as needed."""
-        if self.gzipped:
-            gzip_dir(directory)
+        """Leave output files in place; Custodian handles output compression."""

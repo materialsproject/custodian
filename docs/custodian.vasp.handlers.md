@@ -384,7 +384,7 @@ termination signal, the error is then corrected,
 and then the job is restarted. This is useful for catching errors
 that occur early in the run but do not cause immediate failure.
 
-## *class* custodian.vasp.handlers.ScanMetalHandler(output_filename=’vasprun.xml’)
+## *class* custodian.vasp.handlers.KspacingMetalHandler(output_filename=’vasprun.xml’)
 
 Bases: [`ErrorHandler`](custodian.custodian.md#custodian.custodian.ErrorHandler)
 
