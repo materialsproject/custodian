@@ -36,7 +36,6 @@ from custodian.vasp.handlers import (
     NonConvergingErrorHandler,
     PositiveEnergyErrorHandler,
     PotimErrorHandler,
-    ScanMetalHandler,
     StdErrHandler,
     StoppedRunHandler,
     UnconvergedErrorHandler,
@@ -886,9 +885,6 @@ class KspacingMetalHandlerTest(MatSciTest):
         shutil.copy(f"{TEST_FILES}/vasprun.xml", f"{self.tmp_path}/vasprun.xml")
         handler = KspacingMetalHandler(output_filename=f"{self.tmp_path}/vasprun.xml")
         assert handler.check() is False
-
-        # TODO (@janosh 2023-11-03) remove when ending ScanMetalHandler deprecation period
-        assert isinstance(ScanMetalHandler(), KspacingMetalHandler)
 
 
 class LargeSigmaHandlerTest(MatSciTest):
