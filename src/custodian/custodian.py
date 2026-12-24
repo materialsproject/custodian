@@ -497,6 +497,13 @@ class Custodian:
                 if self.monitors:
                     n = 0
                     terminated = False
+
+                    def _terminate(directory: str = "./") -> None:
+                        nonlocal terminated
+                        terminated = True
+                        if terminate is not None:
+                            terminate(directory=directory)
+
                     while True:
                         n += 1
                         time.sleep(self.polling_time_step)
@@ -509,20 +516,13 @@ class Custodian:
                         if n % self.monitor_freq == 0:
                             if terminated:
                                 # Already corrected; only retry terminate until the process exits.
-                                if terminate is not None:
-                                    terminate(directory=self.directory)
+                                _terminate(directory=self.directory)
                                 continue
                             # At every self.polling_time_step * self.monitor_freq seconds,
                             # we check the job for errors using handlers that are monitors.
                             # In order to properly kill a running calculation, we use
                             # the appropriate implementation of terminate.
-                            n_prev = len(self.run_log[-1]["corrections"])
-                            has_error = self._do_check(self.monitors, terminate)
-                            if has_error and any(
-                                not corr.get("skipped") and corr["handler"].is_terminating
-                                for corr in self.run_log[-1]["corrections"][n_prev:]
-                            ):
-                                terminated = True
+                            has_error = self._do_check(self.monitors, _terminate)
                 else:
                     p.wait()
                     if self.terminate_func is not None and self.terminate_func != p.terminate:

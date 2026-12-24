@@ -1863,14 +1863,27 @@ def test_frozen_job_unchanged_contcar_unrecoverable(tmp_path) -> None:
     assert not glob(f"{tmp_path}/error.*.tar.gz")
 
 
+def test_frozen_job_hessian_does_not_copy_contcar(tmp_path) -> None:
+    """Finite-difference and DFPT runs (IBRION 5-8) must not overwrite POSCAR from CONTCAR."""
+    _setup_frozen_job(tmp_path, {"ALGO": "Fast", "NSW": 1, "IBRION": 5})
+    contcar = Structure.from_file(tmp_path / "POSCAR")
+    contcar.perturb(0.05)
+    contcar.to(filename=str(tmp_path / "CONTCAR"), fmt="poscar")
+    orig_poscar = (tmp_path / "POSCAR").read_text()
+
+    dct = FrozenJobErrorHandler().correct(directory=str(tmp_path))
+    assert dct == {"errors": ["Frozen job"], "actions": [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]}
+    assert (tmp_path / "POSCAR").read_text() == orig_poscar
+
+
 def test_frozen_job_check_monitored_outputs(tmp_path, monkeypatch) -> None:
-    """Missing files do not raise, and fresh OUTCAR or OSZICAR prevents false kills on buffered vasp.out."""
-    handler = FrozenJobErrorHandler(timeout=10)
+    """Missing files do not raise, fresh OUTCAR/OSZICAR prevents false kills, and restart resets the window."""
+    handler = FrozenJobErrorHandler(output_filename="OUTCAR", timeout=10)
     assert handler.check(directory=str(tmp_path)) is None
 
     now = 1_700_000_000.0
     stale = now - 20
-    (tmp_path / "vasp.out").write_text("")
+    _setup_frozen_job(tmp_path, {"ALGO": "Fast", "NSW": 10})
     (tmp_path / "OUTCAR").write_text("")
     os.utime(tmp_path / "vasp.out", (stale, stale))
     os.utime(tmp_path / "OUTCAR", (now - 2, now - 2))
@@ -1884,6 +1897,13 @@ def test_frozen_job_check_monitored_outputs(tmp_path, monkeypatch) -> None:
     assert handler.check(directory=str(tmp_path)) is None
 
     os.utime(tmp_path / "OSZICAR", (stale, stale))
+    assert handler.check(directory=str(tmp_path)) is True
+
+    # After correct() restarts the job, stale files from the prior attempt get a full timeout window.
+    handler.correct(directory=str(tmp_path))
+    monkeypatch.setattr(time, "time", lambda: now + 5)
+    assert handler.check(directory=str(tmp_path)) is None
+    monkeypatch.setattr(time, "time", lambda: now + 11)
     assert handler.check(directory=str(tmp_path)) is True
 
 

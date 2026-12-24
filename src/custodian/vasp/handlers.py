@@ -1812,16 +1812,19 @@ class FrozenJobErrorHandler(ErrorHandler):
         """
         self.output_filename = output_filename
         self.timeout = timeout
+        self._last_restart_time: float | None = None
 
     def check(self, directory="./") -> bool | None:
         """Check for error."""
         now = time.time()
         mtimes: list[float] = []
-        for fname in dict.fromkeys((self.output_filename, "OUTCAR", "OSZICAR")):
+        for fname in dict.fromkeys((self.output_filename, "vasp.out", "OUTCAR", "OSZICAR")):
             try:
                 mtimes.append(os.stat(os.path.join(directory, fname)).st_mtime)
             except FileNotFoundError:
                 continue
+        if self._last_restart_time is not None:
+            mtimes.append(self._last_restart_time)
         if mtimes and now - max(mtimes) > self.timeout:
             return True
         return None
@@ -1834,6 +1837,7 @@ class FrozenJobErrorHandler(ErrorHandler):
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
         if (
             vi["INCAR"].get("NSW", 0) > 0
+            and vi["INCAR"].get("IBRION", 2) not in {5, 6, 7, 8}
             and is_valid_poscar("CONTCAR", directory)
             and not filecmp.cmp(
                 os.path.join(directory, "POSCAR"),
@@ -1849,6 +1853,7 @@ class FrozenJobErrorHandler(ErrorHandler):
 
         backup(VASP_BACKUP_FILES | {self.output_filename}, directory=directory)
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
+        self._last_restart_time = time.time()
 
         return {"errors": ["Frozen job"], "actions": actions}
 
