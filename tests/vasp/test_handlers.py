@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tarfile
+import time
 import warnings
 from glob import glob
 from pathlib import Path
@@ -1830,6 +1831,60 @@ def test_frozen_job_unrecoverable(tmp_path, nsw, write_contcar) -> None:
     assert Incar.from_file(tmp_path / "INCAR") == incar
     assert (tmp_path / "POSCAR").read_text() == poscar
     assert not glob(f"{tmp_path}/error.*.tar.gz")
+
+
+def test_frozen_job_fast_preserves_contcar(tmp_path) -> None:
+    """Switching ALGO from Fast to Normal on an ionic run also keeps CONTCAR progress."""
+    _setup_frozen_job(tmp_path, {"ALGO": "Fast", "NSW": 10})
+    contcar = Structure.from_file(tmp_path / "POSCAR")
+    contcar.perturb(0.05)
+    contcar.to(filename=str(tmp_path / "CONTCAR"), fmt="poscar")
+
+    dct = FrozenJobErrorHandler().correct(directory=str(tmp_path))
+    assert dct == {
+        "errors": ["Frozen job"],
+        "actions": [
+            {"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}},
+            {"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}},
+        ],
+    }
+    assert Incar.from_file(tmp_path / "INCAR")["ALGO"] == "Normal"
+    assert (tmp_path / "POSCAR").read_text() == (tmp_path / "CONTCAR").read_text()
+
+
+def test_frozen_job_unchanged_contcar_unrecoverable(tmp_path) -> None:
+    """An ionic run with ALGO != Fast and CONTCAR identical to POSCAR does not loop."""
+    incar = _setup_frozen_job(tmp_path, {"NSW": 10})
+    shutil.copy(tmp_path / "POSCAR", tmp_path / "CONTCAR")
+
+    dct = FrozenJobErrorHandler().correct(directory=str(tmp_path))
+    assert dct == {"errors": ["Frozen job"], "actions": None}
+    assert Incar.from_file(tmp_path / "INCAR") == incar
+    assert not glob(f"{tmp_path}/error.*.tar.gz")
+
+
+def test_frozen_job_check_monitored_outputs(tmp_path, monkeypatch) -> None:
+    """Missing files do not raise, and fresh OUTCAR or OSZICAR prevents false kills on buffered vasp.out."""
+    handler = FrozenJobErrorHandler(timeout=10)
+    assert handler.check(directory=str(tmp_path)) is None
+
+    now = 1_700_000_000.0
+    stale = now - 20
+    (tmp_path / "vasp.out").write_text("")
+    (tmp_path / "OUTCAR").write_text("")
+    os.utime(tmp_path / "vasp.out", (stale, stale))
+    os.utime(tmp_path / "OUTCAR", (now - 2, now - 2))
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    assert handler.check(directory=str(tmp_path)) is None
+
+    os.utime(tmp_path / "OUTCAR", (stale, stale))
+    (tmp_path / "OSZICAR").write_text("")
+    os.utime(tmp_path / "OSZICAR", (now - 1, now - 1))
+    assert handler.check(directory=str(tmp_path)) is None
+
+    os.utime(tmp_path / "OSZICAR", (stale, stale))
+    assert handler.check(directory=str(tmp_path)) is True
 
 
 def test_inv_rot_mat_ladder(tmp_path) -> None:
