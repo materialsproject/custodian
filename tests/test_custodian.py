@@ -801,6 +801,27 @@ def test_run_with_terminating_monitors(workdir, n_monitors) -> None:
     assert c.total_errors == n_monitors
 
 
+def test_terminating_monitor_retries_kill_without_rerunning_checks(workdir) -> None:
+    """After a terminating monitor fires, later ticks retry terminate without re-running monitors."""
+
+    class SlowTerminateJob(SleepJob):
+        def terminate(self, directory="./") -> None:
+            self.n_terminations += 1
+            if self.n_terminations >= 2:
+                assert self._proc is not None
+                self._proc.kill()
+                self._proc.wait()
+
+    job = SlowTerminateJob(first_sleep=30)
+    monitor = OneShotMonitor(is_terminating=True)
+    c = Custodian([monitor], [job], max_errors=10, polling_time_step=0.02, monitor_freq=2)
+    run_log = c.run()
+    assert job.n_terminations == 2
+    assert job.n_runs == 2
+    assert monitor.n_checks == 2
+    assert len(run_log[0]["corrections"]) == 1
+
+
 def test_run_with_non_terminating_monitor(workdir) -> None:
     """Current semantics: a non-terminating monitor's correction is recorded, but because each later
     monitor pass overwrites ``has_error``, a subsequent clean check means the job is not rerun
