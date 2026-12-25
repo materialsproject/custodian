@@ -1306,23 +1306,24 @@ class LrfCommHandlerTest(MatSciTest):
 
 
 @pytest.mark.parametrize(
-    ("occupancies", "lpead"),
+    ("ispin", "occupancies", "lpead"),
     [
-        pytest.param([1.0, 1.0, 0.0], True, id="insulator-spin"),
-        pytest.param([2.0, 2.0, 0.0], True, id="insulator-nonspin"),
-        pytest.param([1.0, 0.42, 0.0], False, id="metal-spin"),
-        pytest.param([2.0, 0.84, 0.0], False, id="metal-nonspin"),
+        pytest.param(2, [1.0, 1.0, 0.0], True, id="insulator-spin"),
+        pytest.param(1, [2.0, 2.0, 0.0], True, id="insulator-nonspin"),
+        pytest.param(2, [1.0, 0.42, 0.0], False, id="metal-spin"),
+        pytest.param(1, [2.0, 0.84, 0.0], False, id="metal-nonspin"),
     ],
 )
-def test_lrf_comm_skips_metals(tmp_path, monkeypatch, occupancies, lpead) -> None:
+def test_lrf_comm_skips_metals(tmp_path, ispin, occupancies, lpead) -> None:
     """LPEAD is not supported for metals, which show up as partial occupancies."""
     for name in ("KPOINTS", "POSCAR"):
         shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
     Incar({"LEPSILON": True}).write_file(tmp_path / "INCAR")
     (tmp_path / "std_err.txt").write_text("LRF_COMMUTATOR internal error\n")
     rows = "".join(f"      {i}      -3.1{i}00      {occ:.5f}\n" for i, occ in enumerate(occupancies, 1))
-    (tmp_path / "OUTCAR").write_text(f"  band No.  band energies     occupation \n{rows}\n")
-    monkeypatch.setattr("custodian.vasp.handlers.load_outcar", lambda _path: SimpleNamespace(is_stopped=False))
+    # The other lines are the minimum pymatgen needs to parse an OUTCAR.
+    header = [f"ISPIN  = {ispin}", "number of bands    NBANDS= 3", "total plane-waves  NPLWV = 1000", "IBRION = -1"]
+    (tmp_path / "OUTCAR").write_text("\n".join(header) + f"\n  band No.  band energies     occupation \n{rows}\n")
     handler = LrfCommutatorHandler()
     assert handler.check(directory=tmp_path)
     dct = handler.correct(directory=tmp_path)
