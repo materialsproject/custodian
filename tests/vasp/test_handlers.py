@@ -2615,22 +2615,42 @@ def test_zpotrf_first_step_without_oszicar(tmp_path) -> None:
     assert Incar.from_file(tmp_path / "INCAR")["POTIM"] == 0.5
 
 
-def test_triple_product_swaps_lattice_vectors(tmp_path) -> None:
-    """A left-handed basis is made right-handed by swapping the b and c lattice vectors."""
-    _setup_error_run(tmp_path, {"ISMEAR": 0}, "ERROR: the triple product of the basis vectors")
+@pytest.mark.parametrize("dipole_tags", [{}, {"IDIPOL": 3, "DIPOL": [0.5, 0.5, 0.25], "EFIELD": 0.1}])
+def test_triple_product_inverts_lattice_vectors(tmp_path, dipole_tags) -> None:
+    """A left-handed basis is made right-handed without moving any lattice vector to another position."""
+    _setup_error_run(tmp_path, {"ISMEAR": 0} | dipole_tags, "ERROR: the triple product of the basis vectors")
     # Written by hand: pymatgen's POSCAR writer would invert a left-handed lattice.
-    (tmp_path / "POSCAR").write_text("Si2\n1.0\n4 0 0\n0 0 5\n0 6 0\nSi\n2\ndirect\n0 0 0 Si\n0.25 0.5 0.75 Si\n")
+    (tmp_path / "POSCAR").write_text(
+        "Si2\n1.0\n4 0 0\n0 0 5\n0 6 0\nSi\n2\nSelective dynamics\ndirect\n0 0 0 T T F Si\n0.25 0.5 0.75 F T T Si\n"
+    )
     left_handed = Structure.from_file(tmp_path / "POSCAR")
     assert np.linalg.det(left_handed.lattice.matrix) < 0
+    kpoints = (tmp_path / "KPOINTS").read_text()
     handler = VaspErrorHandler()
     assert handler.check(directory=tmp_path)
-    (action,) = handler.correct(directory=tmp_path)["actions"]
-    assert action["dict"] == "POSCAR"
-    assert action["transformation"]["@class"] == "SupercellTransformation"
-    new = Structure.from_dict(action["action"]["_set"]["structure"])
-    assert new.lattice.matrix == pytest.approx(np.diag([4, 6, 5]))
-    assert new.frac_coords[1] == pytest.approx([0.25, 0.75, 0.5])
-    assert Structure.from_file(tmp_path / "POSCAR").lattice.matrix == pytest.approx(np.diag([4, 6, 5]))
+    actions = handler.correct(directory=tmp_path)["actions"]
+    assert actions[0]["dict"] == "POSCAR"
+    assert actions[0]["transformation"]["@class"] == "SupercellTransformation"
+
+    new = Structure.from_file(tmp_path / "POSCAR")
+    assert new.lattice.matrix == pytest.approx(-left_handed.lattice.matrix)
+    assert np.linalg.det(new.lattice.matrix) > 0
+    # Same crystal: the atoms only differ from their old positions by whole lattice vectors.
+    shift = (new.cart_coords - left_handed.cart_coords) @ np.linalg.inv(left_handed.lattice.matrix)
+    assert shift == pytest.approx(np.round(shift))
+    assert [list(flags) for flags in new.site_properties["selective_dynamics"]] == [
+        [True, True, False],
+        [False, True, True],
+    ]
+    assert (tmp_path / "KPOINTS").read_text() == kpoints
+
+    incar = Incar.from_file(tmp_path / "INCAR")
+    if dipole_tags:
+        assert incar["IDIPOL"] == 3
+        assert incar["DIPOL"] == pytest.approx([0.5, 0.5, 0.75])
+        assert incar["EFIELD"] == pytest.approx(-0.1)
+    else:
+        assert len(actions) == 1
 
 
 def test_algo_tet_second_error_warns_for_dos_run(tmp_path) -> None:
