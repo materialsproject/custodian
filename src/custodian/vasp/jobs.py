@@ -16,7 +16,7 @@ from pymatgen.io.vasp.inputs import Incar, Kpoints, Poscar, VaspInput
 from pymatgen.io.vasp.outputs import Outcar, Vasprun
 
 from custodian.custodian import SENTRY_DSN, Job
-from custodian.utils import backup
+from custodian.utils import backup, convert_to_unix_line_endings
 from custodian.vasp.handlers import VASP_BACKUP_FILES
 from custodian.vasp.interpreter import VaspModder
 
@@ -198,8 +198,8 @@ class VaspJob(Job):
 
     def setup(self, directory="./") -> None:
         """
-        Performs initial setup for VaspJob, including overriding any settings
-        and backing up.
+        Performs initial setup for VaspJob, including overriding any settings,
+        backing up and converting Windows line endings in the input files.
         """
         decompress_dir(directory)
 
@@ -273,6 +273,9 @@ class VaspJob(Job):
 
         if self.settings_override is not None:
             VaspModder(directory=directory).apply_actions(self.settings_override)
+
+        # VASP can fail to read CRLF files. Done last to also cover files copied in above.
+        convert_to_unix_line_endings(VASP_INPUT_FILES, directory=directory)
 
     def run(self, directory="./"):
         """
@@ -952,8 +955,8 @@ class VaspNEBJob(VaspJob):
         self.graceful_termination_timeout = graceful_termination_timeout
 
     def setup(self, directory="./") -> None:
-        """Performs initial setup for VaspNEBJob, including overriding any settings
-        and backing up.
+        """Performs initial setup for VaspNEBJob, including overriding any settings,
+        backing up and converting Windows line endings in the input files.
         """
         neb_dirs, neb_sub = self._get_neb_dirs(directory)
 
@@ -1012,6 +1015,10 @@ class VaspNEBJob(VaspJob):
 
         if self.settings_override is not None:
             VaspModder(directory=directory).apply_actions(self.settings_override)
+
+        convert_to_unix_line_endings(VASP_NEB_INPUT_FILES, directory=directory)
+        for path in neb_dirs:
+            convert_to_unix_line_endings(["POSCAR"], directory=path)
 
     def run(self, directory="./"):
         """
