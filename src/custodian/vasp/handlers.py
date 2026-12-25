@@ -1793,6 +1793,10 @@ class FrozenJobErrorHandler(ErrorHandler):
     in timeout seconds. Changes ALGO to Normal from Fast and, for
     ionic runs with updated CONTCAR, restarts from CONTCAR so that
     ionic progress is kept.
+
+    After ``correct()`` restarts a job, the handler records an in-memory
+    restart timestamp as a floor on file mtimes so stale files from the
+    prior attempt get a full timeout window.
     """
 
     is_monitor = True
@@ -1823,9 +1827,12 @@ class FrozenJobErrorHandler(ErrorHandler):
                 mtimes.append(os.stat(os.path.join(directory, fname)).st_mtime)
             except FileNotFoundError:
                 continue
+        if not mtimes:
+            return None
+        last_activity = max(mtimes)
         if self._last_restart_time is not None:
-            mtimes.append(self._last_restart_time)
-        if mtimes and now - max(mtimes) > self.timeout:
+            last_activity = max(last_activity, self._last_restart_time)
+        if now - last_activity > self.timeout:
             return True
         return None
 
@@ -1837,7 +1844,7 @@ class FrozenJobErrorHandler(ErrorHandler):
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
         if (
             vi["INCAR"].get("NSW", 0) > 0
-            and vi["INCAR"].get("IBRION", 2) not in {5, 6, 7, 8}
+            and vi["INCAR"].get("IBRION", 0) not in {5, 6, 7, 8}
             and is_valid_poscar("CONTCAR", directory)
             and not filecmp.cmp(
                 os.path.join(directory, "POSCAR"),

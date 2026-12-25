@@ -175,6 +175,8 @@ class Custodian:
                 to False.
             terminate_func (callable): A function to be called to terminate a
                 running job. If None, the default is to call Popen.terminate.
+                It should be idempotent, as Custodian retries it on subsequent
+                monitor ticks until the process exits.
             terminate_on_nonzero_returncode (bool): If True, a non-zero return
                 code on any Job will result in a termination. Defaults to True.
             directory (str): The directory to run the jobs in. Defaults to
