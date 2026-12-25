@@ -1901,6 +1901,29 @@ def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> N
     assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == expected
 
 
+@pytest.mark.parametrize(("tags", "expected"), [({}, 0.2), ({"TIME": 0.5}, 0.25), ({"TIME": 0.2}, None)])
+def test_damped_time_step_reduced(tmp_path, monkeypatch, tags, expected) -> None:
+    """Both handlers halve TIME for a failing ALGO = Damped run until it is 0.2 or less."""
+    shutil.copytree(f"{TEST_FILES}/nonconv", tmp_path, dirs_exist_ok=True)
+    incar = Incar.from_file(tmp_path / "INCAR")
+    incar.update({"LHFCALC": True, "ALGO": "Damped", "ISMEAR": 0} | tags)
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    for handler in (NonConvergingErrorHandler(nionic_steps=3), UnconvergedErrorHandler()):
+        incar.write_file(tmp_path / "INCAR")
+        actions = handler.correct(directory=str(tmp_path))["actions"] or []
+        settings = [action["action"]["_set"] for action in actions]
+        if expected:
+            assert settings == [{"TIME": expected}]
+        else:
+            assert all("TIME" not in setting for setting in settings)
+
+
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     """A hybrid already on ALGO = Damped must not be switched back to ALGO = All."""
     _write_vasprun("vasprun.xml.electronic_hybrid_all", tmp_path / "vasprun.xml", "Damped")
