@@ -696,20 +696,14 @@ class VaspErrorHandler(ErrorHandler):
 
             actions.extend(zpotrf_actions)
 
-        if self.errors.intersection(["subspacematrix"]):
-            # Sometimes, this error can be due to parallelization issues with running across too many cores
-            # on a small structure. If this is the case, try reducing the number of cores or increasing NCORE or NPAR
-            if self.error_count["subspacematrix"] == 0 and vi["INCAR"].get("LREAL", False) is not False:
-                actions.append({"dict": "INCAR", "action": {"_set": {"LREAL": False}}})
-            elif self.error_count["subspacematrix"] == 1 and vi["INCAR"].get("PREC", "Normal") != "Accurate":
-                actions.append({"dict": "INCAR", "action": {"_set": {"PREC": "Accurate"}}})
-            self.error_count["subspacematrix"] += 1
-
-        if (
-            self.errors.intersection(["rspher", "real_optlay", "nicht_konv"])
-            and vi["INCAR"].get("LREAL", False) is not False
-        ):
-            actions.append({"dict": "INCAR", "action": {"_set": {"LREAL": False}}})
+        if self.errors.intersection(["subspacematrix", "rspher", "real_optlay", "nicht_konv"]):
+            # LREAL and PREC are never changed here: both shift the total energy, so the run would no
+            # longer be comparable with others (https://vasp.at/wiki/LREAL).
+            warnings.warn(
+                "custodian does not correct this error, since changing LREAL or PREC would change the total "
+                "energy. A non-hermitian sub-space matrix can also come from too many cores for a small cell.",
+                UserWarning,
+            )
 
         if (
             self.errors.intersection(["tetirr", "incorrect_shift"])
@@ -1564,15 +1558,11 @@ class UnconvergedErrorHandler(ErrorHandler):
 
             # Check for PSMAXN errors - see extensive discussion here
             # https://github.com/materialsproject/custodian/issues/133
-            # Only correct PSMAXN when run didn't converge for fixable reasons
+            # They are only reported: LREAL = .FALSE. would change the total energy.
             if os.path.isfile(os.path.join(directory, "OUTCAR")):
                 with open(os.path.join(directory, "OUTCAR")) as file:
                     outcar_as_str = file.read()
                 if "PSMAXN for non-local potential too small" in outcar_as_str:
-                    if vi["INCAR"].get("LREAL", False) not in (False, "False", "false"):
-                        actions += [
-                            {"dict": "INCAR", "action": {"_set": {"LREAL": False}}},
-                        ]
                     errors += ["psmaxn"]
 
             backup(VASP_BACKUP_FILES, directory=directory)
