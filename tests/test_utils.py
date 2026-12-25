@@ -134,13 +134,14 @@ def test_convert_to_unix_line_endings(tmp_path) -> None:
     crlf, lf = tmp_path / "crlf", tmp_path / "lf"
     crlf.write_bytes(b"H2\r\n1.0\r\n")
     crlf.chmod(0o640)
+    mode = crlf.stat().st_mode  # Windows only keeps the read-only bit
     lf.write_bytes(b"H2\n1.0\n")
     lf_inode = lf.stat().st_ino
 
     convert_to_unix_line_endings(["crlf", "lf", "missing"], directory=tmp_path)
 
     assert crlf.read_bytes() == b"H2\n1.0\n"
-    assert crlf.stat().st_mode & 0o777 == 0o640
+    assert crlf.stat().st_mode == mode
     assert lf.stat().st_ino == lf_inode  # not rewritten
     assert sorted(path.name for path in tmp_path.iterdir()) == ["crlf", "lf"]
 
