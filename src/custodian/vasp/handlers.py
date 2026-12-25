@@ -1854,10 +1854,12 @@ class PotimErrorHandler(ErrorHandler):
         vi = VaspInput.from_directory(directory)
         potim = vi["INCAR"].get("POTIM", 0.5)
         ibrion = vi["INCAR"].get("IBRION", 0)
-        if potim < 0.2 and ibrion != 3:
-            actions = [{"dict": "INCAR", "action": {"_set": {"IBRION": 3, "SMASS": 0.75}}}]
+        if potim < 0.2 and ibrion == 1:
+            # RMM-DIIS is sensitive to POTIM, and so is damped MD. VASP advises conjugate
+            # gradient when the right POTIM is unknown (https://vasp.at/wiki/Structure_optimization).
+            actions = [{"dict": "INCAR", "action": {"_set": {"IBRION": 2}}}]
         elif potim < 0.1:
-            # Already on damped MD with a tiny POTIM. Nothing left to try.
+            # POTIM is already tiny. Nothing left to try.
             return {"errors": ["POTIM"], "actions": None}
         else:
             actions = [{"dict": "INCAR", "action": {"_set": {"POTIM": potim * 0.5}}}]
