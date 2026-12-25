@@ -1834,6 +1834,22 @@ def test_unconverged_metagga_already_all(tmp_path) -> None:
     assert all(a["action"]["_set"].get("ALGO") != "All" for a in dct["actions"])
 
 
+@pytest.mark.parametrize("ibrion", [2, 44])
+def test_unconverged_ionic_keeps_optimizer(tmp_path, monkeypatch, ibrion) -> None:
+    """An unconverged relaxation restarts from CONTCAR with the optimizer it was using."""
+    for name in ("INCAR", "KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    shutil.copy(tmp_path / "POSCAR", tmp_path / "CONTCAR")
+    incar = Incar.from_file(tmp_path / "INCAR")
+    incar.update({"IBRION": ibrion, "NSW": 2})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(incar=incar, converged=False, converged_electronic=True, converged_ionic=False)
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}}]
+    assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == ibrion
+
+
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     """A hybrid already on ALGO = Damped must not be switched back to ALGO = All."""
     _write_vasprun("vasprun.xml.electronic_hybrid_all", tmp_path / "vasprun.xml", "Damped")
