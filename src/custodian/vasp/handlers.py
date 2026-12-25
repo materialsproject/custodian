@@ -1546,10 +1546,11 @@ class UnconvergedErrorHandler(ErrorHandler):
         elif not v.converged_ionic:
             # Continue from CONTCAR. The structure should now be close to the minimum, where VASP
             # recommends RMM-DIIS (IBRION = 1) for more than 20 degrees of freedom and conjugate gradient
-            # (IBRION = 2) for fewer (https://vasp.at/wiki/IBRION). Only relaxations are switched, so that
-            # e.g. an improved dimer search (IBRION = 44) is not turned into a minimization.
+            # (IBRION = 2) for fewer (https://vasp.at/wiki/Structure_optimization). Only VASP's own relaxation
+            # algorithms are switched, so that e.g. an improved dimer search (IBRION = 44) is not turned into
+            # a minimization, and a VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
             vi = VaspInput.from_directory(directory)
-            if vi["INCAR"].get("IBRION") in {1, 2, 3}:
+            if vi["INCAR"].get("IBRION") in {1, 2, 3} and not vi["INCAR"].get("IOPT"):
                 ibrion = 1 if _degrees_of_freedom(vi["INCAR"], vi["POSCAR"]) > 20 else 2
                 actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": ibrion}}})
             if is_valid_poscar("CONTCAR", directory):
