@@ -27,7 +27,7 @@ from pymatgen.analysis.molecule_structure_comparator import CovalentRadius
 from pymatgen.core.periodic_table import Element
 from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.inputs import Incar, Kpoints, Poscar, VaspInput
-from pymatgen.io.vasp.outputs import Oszicar
+from pymatgen.io.vasp.outputs import Oszicar, Outcar
 from pymatgen.io.vasp.sets import MPScanRelaxSet
 from pymatgen.transformations.standard_transformations import SupercellTransformation
 
@@ -1076,22 +1076,17 @@ class VaspErrorHandler(ErrorHandler):
         return nbands
 
 
-def _has_partial_occupancies(outcar_path: str) -> bool:
+def _has_partial_occupancies(outcar: Outcar) -> bool:
     """Whether the OUTCAR lists any partially occupied band, i.e. the system is treated as a metal."""
-    occupancies: list[float] = []
-    in_table = False
-    with zopen(outcar_path, mode="rt", encoding="utf-8") as file:
-        for line in file:
-            if "band energies" in line and "occupation" in line:
-                in_table = True
-            elif in_table:
-                if match := re.match(r"\s+\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)\s*$", line):
-                    occupancies.append(float(match[1]))
-                else:
-                    in_table = False
+    tables = outcar.read_table_pattern(
+        header_pattern=r"band No\.\s+band energies\s+occupation",
+        row_pattern=r"\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)",
+        footer_pattern=r"",
+        last_one_only=False,
+    )
     # Filled bands are printed as 2 without spin polarization and as 1 otherwise.
-    full = 2 if max(occupancies, default=0) > 1.5 else 1
-    return any(0.01 < occupancy / full < 0.99 for occupancy in occupancies)
+    full = 1 if outcar.spin or outcar.noncollinear else 2
+    return any(0.01 < float(row[0]) / full < 0.99 for table in tables for row in table)
 
 
 class LrfCommutatorHandler(ErrorHandler):
@@ -1138,9 +1133,9 @@ class LrfCommutatorHandler(ErrorHandler):
         actions = []
         vi = VaspInput.from_directory(directory)
 
-        outcar_path = zpath(os.path.join(directory, "OUTCAR"))
-        if "lrf_comm" in self.errors and load_outcar(outcar_path).is_stopped is False and not vi["INCAR"].get("LPEAD"):
-            if _has_partial_occupancies(outcar_path):
+        outcar = load_outcar(zpath(os.path.join(directory, "OUTCAR")))
+        if "lrf_comm" in self.errors and outcar.is_stopped is False and not vi["INCAR"].get("LPEAD"):
+            if _has_partial_occupancies(outcar):
                 warnings.warn(
                     "LRF_COMMUTATOR error in a system with partial occupancies. LPEAD = .TRUE. is not "
                     "supported for metals (https://vasp.at/wiki/LPEAD), so it was not set.",
