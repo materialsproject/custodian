@@ -462,7 +462,8 @@ class VaspErrorHandler(ErrorHandler):
         if "ibzkpt" in self.errors:
             # Discussion here:
             # https://www.vasp.at/forum/viewtopic.php?p=24485
-            if self.error_count["ibzkpt"] == 0 and vi["INCAR"].get("ISYM", 2) != 0:
+            # ISYM = -1 is left alone, since ISYM = 0 would restore time-reversal symmetry.
+            if self.error_count["ibzkpt"] == 0 and vi["INCAR"].get("ISYM", 2) > 0:
                 actions.append({"dict": "INCAR", "action": {"_set": {"ISYM": 0}}})
             elif self.error_count["ibzkpt"] == 1 and vi["INCAR"].get("SYMPREC", 1e-5) > 1e-6:
                 actions.append({"dict": "INCAR", "action": {"_set": {"SYMPREC": 1e-6}}})
@@ -743,7 +744,10 @@ class VaspErrorHandler(ErrorHandler):
             )
 
         if "pricel" in self.errors and vi["INCAR"].get("SYMPREC", 1e-5) > 1e-8:
-            actions.append({"dict": "INCAR", "action": {"_set": {"SYMPREC": 1e-8, "ISYM": 0}}})
+            settings = {"SYMPREC": 1e-8}
+            if vi["INCAR"].get("ISYM", 2) > 0:
+                settings["ISYM"] = 0
+            actions.append({"dict": "INCAR", "action": {"_set": settings}})
 
         if "coef" in self.errors:
             actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
@@ -919,7 +923,7 @@ class VaspErrorHandler(ErrorHandler):
         if "rhosyg" in self.errors:
             if vi["INCAR"].get("SYMPREC", 1e-5) < 1e-4:
                 actions.append({"dict": "INCAR", "action": {"_set": {"SYMPREC": 1e-4}}})
-            else:
+            elif vi["INCAR"].get("ISYM", 2) > 0:
                 actions.append({"dict": "INCAR", "action": {"_set": {"ISYM": 0}}})
 
         if symprec_errors := self.errors & {"posmap", "pricelv"}:
