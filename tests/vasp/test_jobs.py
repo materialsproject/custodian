@@ -509,7 +509,28 @@ class TestVaspJobInit:
         assert VaspJob(["vasp"]).gamma_vasp_cmd is None
 
 
+def _to_crlf(path) -> bytes:
+    """Rewrite a file with Windows line endings and return its new content."""
+    content = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    path.write_bytes(content)
+    return content
+
+
 class TestVaspJobSetup:
+    def test_converts_crlf_inputs(self, vasp_dir) -> None:
+        originals = {name: _to_crlf(vasp_dir / name) for name in ("INCAR", "POSCAR", "POTCAR", "KPOINTS")}
+        VaspJob(["vasp"]).setup()
+        for name, content in originals.items():
+            assert (vasp_dir / name).read_bytes() == content.replace(b"\r\n", b"\n")
+            assert (vasp_dir / f"{name}.orig").read_bytes() == content  # backup is untouched
+
+    def test_converts_crlf_file_copied_by_settings_override(self, vasp_dir) -> None:
+        shutil.copy("POSCAR", "POSCAR.new")
+        _to_crlf(vasp_dir / "POSCAR.new")
+        settings = [{"file": "POSCAR.new", "action": {"_file_copy": {"dest": "POSCAR"}}}]
+        VaspJob(["vasp"], settings_override=settings).setup()
+        assert b"\r\n" not in (vasp_dir / "POSCAR").read_bytes()
+
     @pytest.mark.parametrize("do_backup", [True, False])
     def test_backup(self, vasp_dir, do_backup) -> None:
         VaspJob(["vasp"], backup=do_backup).setup()
@@ -1237,6 +1258,14 @@ def neb_dir(tmp_path, monkeypatch):
 
 
 class TestVaspNEBJobExtended:
+    def test_setup_converts_crlf_inputs(self, neb_dir) -> None:
+        names = ["INCAR", "KPOINTS", "POTCAR", *(f"{image}/POSCAR" for image in ("00", "01", "02", "03", "04"))]
+        originals = {name: _to_crlf(neb_dir / name) for name in names}
+        VaspNEBJob(["vasp"], auto_npar=False).setup()
+        for name, content in originals.items():
+            assert (neb_dir / name).read_bytes() == content.replace(b"\r\n", b"\n")
+            assert (neb_dir / f"{name}.orig").read_bytes() == content
+
     def test_defaults(self) -> None:
         job = VaspNEBJob(["vasp"], gamma_vasp_cmd=["vasp_gam"])
         assert job.output_file == "neb_vasp.out"
