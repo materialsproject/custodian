@@ -2653,6 +2653,43 @@ def test_triple_product_inverts_lattice_vectors(tmp_path, dipole_tags) -> None:
         assert len(actions) == 1
 
 
+@pytest.mark.parametrize(
+    ("kpoints", "changed"),
+    [
+        ("Explicit\n2\nReciprocal\n0 0 0 1\n0.1 0.2 0.3 3\n", True),
+        ("Line\n10\nLine_mode\nReciprocal\n0 0 0 ! G\n0.5 0 0.25 ! X\n", True),
+        ("Generating vectors\n0\nReciprocal\n0.25 0 0\n0 0.25 0\n0 0 0.25\n0.1 0 0\n", True),
+        ("Shifted\n0\nGamma\n4 2 3\n0.25 0 0\n", True),
+        ("Half shift\n0\nMonkhorst\n4 2 3\n0.5 0.5 0\n", False),
+        ("Explicit\n1\nCartesian\n0.1 0.2 0.3 1\n", False),
+        ("Line\n10\nLine_mode\nCartesian\n0 0 0 ! G\n0.5 0 0.25 ! X\n", False),
+    ],
+)
+def test_triple_product_keeps_kpoints(tmp_path, kpoints, changed) -> None:
+    """Coordinates relative to the reciprocal lattice vectors are inverted along with them."""
+    _setup_error_run(tmp_path, {"ISMEAR": 0}, "ERROR: the triple product of the basis vectors")
+    (tmp_path / "POSCAR").write_text("Si\n1.0\n4 0 0\n0 0 5\n0 6 0\nSi\n1\ndirect\n0 0 0 Si\n")
+    (tmp_path / "KPOINTS").write_text(kpoints)
+    old = Kpoints.from_file(tmp_path / "KPOINTS")
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    actions = handler.correct(directory=tmp_path)["actions"]
+    assert any(action["dict"] == "KPOINTS" for action in actions) == changed
+
+    new = Kpoints.from_file(tmp_path / "KPOINTS")
+    assert new.style == old.style
+    if not changed:
+        assert (tmp_path / "KPOINTS").read_text() == kpoints
+    elif old.style in {Kpoints.supported_modes.Gamma, Kpoints.supported_modes.Monkhorst}:
+        assert new.kpts == old.kpts
+        assert new.kpts_shift == pytest.approx([-x for x in old.kpts_shift])
+    else:
+        # Same points in the basis of the new reciprocal vectors, which are the negated old ones
+        assert np.array(new.kpts) == pytest.approx(-np.array(old.kpts))
+        assert new.kpts_shift == pytest.approx(old.kpts_shift)
+        assert new.kpts_weights == old.kpts_weights
+
+
 def test_algo_tet_second_error_warns_for_dos_run(tmp_path) -> None:
     """A repeated algo_tet on a DOS run (NEDOS set) falls back to Gaussian smearing and warns."""
     _setup_error_run(tmp_path, {"ALGO": "Fast", "ISMEAR": -5, "NEDOS": 2001}, "ALGO=A and IALGO=5X tend to fail")
