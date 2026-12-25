@@ -7,6 +7,7 @@ by modifying the input files.
 from __future__ import annotations
 
 import datetime as dt
+import filecmp
 import logging
 import multiprocessing
 import os
@@ -1788,9 +1789,14 @@ class PotimErrorHandler(ErrorHandler):
 
 class FrozenJobErrorHandler(ErrorHandler):
     """
-    Detects an error when the output file has not been updated
-    in timeout seconds. Changes ALGO to Normal from Fast. Otherwise, for
-    ionic runs, restarts from CONTCAR so that ionic progress is kept.
+    Detects an error when VASP output files have not been updated
+    in timeout seconds. Changes ALGO to Normal from Fast and, for
+    ionic runs with updated CONTCAR, restarts from CONTCAR so that
+    ionic progress is kept.
+
+    After ``correct()`` restarts a job, the handler records an in-memory
+    restart timestamp as a floor on file mtimes so stale files from the
+    prior attempt get a full timeout window.
     """
 
     is_monitor = True
@@ -1800,20 +1806,33 @@ class FrozenJobErrorHandler(ErrorHandler):
 
         Args:
             output_filename (str): This is the file where the stdout for vasp
-                is being redirected. The error messages that are checked are
-                present in the stdout. Defaults to "vasp.out", which is the
+                is being redirected. Defaults to "vasp.out", which is the
                 default redirect used by :class:`custodian.vasp.jobs.VaspJob`.
+                ``OUTCAR`` and ``OSZICAR`` are also checked when present so
+                block-buffered stdout does not trigger false kills.
             timeout (int): The time in seconds between checks where if there
-                is no activity on the output file, the run is considered
-                frozen. Defaults to 21600 seconds, i.e., 6 hours.
+                is no activity on the monitored output files, the run is
+                considered frozen. Defaults to 21600 seconds, i.e., 6 hours.
         """
         self.output_filename = output_filename
         self.timeout = timeout
+        self._last_restart_time: float | None = None
 
     def check(self, directory="./") -> bool | None:
         """Check for error."""
-        st = os.stat(os.path.join(directory, self.output_filename))
-        if time.time() - st.st_mtime > self.timeout:
+        now = time.time()
+        mtimes: list[float] = []
+        for fname in dict.fromkeys((self.output_filename, "vasp.out", "OUTCAR", "OSZICAR")):
+            try:
+                mtimes.append(os.stat(os.path.join(directory, fname)).st_mtime)
+            except FileNotFoundError:
+                continue
+        if not mtimes:
+            return None
+        last_activity = max(mtimes)
+        if self._last_restart_time is not None:
+            last_activity = max(last_activity, self._last_restart_time)
+        if now - last_activity > self.timeout:
             return True
         return None
 
@@ -1823,15 +1842,23 @@ class FrozenJobErrorHandler(ErrorHandler):
         actions = []
         if _get_algo(vi["INCAR"]) == "fast":
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
-        elif vi["INCAR"].get("NSW", 0) > 0 and is_valid_poscar("CONTCAR", directory):
+        poscar = os.path.join(directory, "POSCAR")
+        contcar = os.path.join(directory, "CONTCAR")
+        if (
+            vi["INCAR"].get("NSW", 0) > 0
+            and vi["INCAR"].get("IBRION", 0) not in {5, 6, 7, 8}
+            and is_valid_poscar("CONTCAR", directory)
+            and not (os.path.isfile(poscar) and filecmp.cmp(poscar, contcar, shallow=False))
+        ):
             # Restart from the last geometry to keep ionic progress.
             actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
-        else:
+        if not actions:
             # Unfixable error. Just return None for actions.
             return {"errors": ["Frozen job"], "actions": None}
 
         backup(VASP_BACKUP_FILES | {self.output_filename}, directory=directory)
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
+        self._last_restart_time = time.time()
 
         return {"errors": ["Frozen job"], "actions": actions}
 

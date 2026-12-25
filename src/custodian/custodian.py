@@ -175,6 +175,8 @@ class Custodian:
                 to False.
             terminate_func (callable): A function to be called to terminate a
                 running job. If None, the default is to call Popen.terminate.
+                It should be idempotent, as Custodian retries it on subsequent
+                monitor ticks until the process exits.
             terminate_on_nonzero_returncode (bool): If True, a non-zero return
                 code on any Job will result in a termination. Defaults to True.
             directory (str): The directory to run the jobs in. Defaults to
@@ -496,6 +498,14 @@ class Custodian:
             if isinstance(p, subprocess.Popen):
                 if self.monitors:
                     n = 0
+                    terminated = False
+
+                    def _terminate(directory: str = "./") -> None:
+                        nonlocal terminated
+                        terminated = True
+                        if terminate is not None:
+                            terminate(directory=directory)
+
                     while True:
                         n += 1
                         time.sleep(self.polling_time_step)
@@ -506,11 +516,15 @@ class Custodian:
                         if p.poll() is not None:
                             break
                         if n % self.monitor_freq == 0:
+                            if terminated:
+                                # Already corrected; only retry terminate until the process exits.
+                                _terminate(directory=self.directory)
+                                continue
                             # At every self.polling_time_step * self.monitor_freq seconds,
                             # we check the job for errors using handlers that are monitors.
                             # In order to properly kill a running calculation, we use
                             # the appropriate implementation of terminate.
-                            has_error = self._do_check(self.monitors, terminate)
+                            has_error = self._do_check(self.monitors, _terminate)
                 else:
                     p.wait()
                     if self.terminate_func is not None and self.terminate_func != p.terminate:
