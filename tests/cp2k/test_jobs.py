@@ -204,18 +204,16 @@ def test_terminate(monkeypatch) -> None:
     job._process = mock_process
 
     # Monkeypatch os.getpgid and os.killpg to avoid actual signal sending
-    with mock.patch("os.getpgid", return_value=12345):
-        with mock.patch("os.killpg") as mock_killpg:
-            job.terminate()
-            # Verify killpg was called with SIGTERM
-            mock_killpg.assert_called_once()
-            # Check the signal was SIGTERM (first arg after pgid)
-            call_args = mock_killpg.call_args
-            assert call_args[0][1] == signal.SIGTERM
+    with mock.patch("os.getpgid", return_value=12345), mock.patch("os.killpg") as mock_killpg:
+        job.terminate()
+        # Verify killpg was called with SIGTERM
+        mock_killpg.assert_called_once()
+        # Check the signal was SIGTERM (first arg after pgid)
+        call_args = mock_killpg.call_args
+        assert call_args[0][1] == signal.SIGTERM
 
 
 def test_terminate_swallows_errors(monkeypatch) -> None:
-    import signal
 
     # Mock the process to simulate a running CP2K job
     mock_process = mock.MagicMock(spec=subprocess.Popen)

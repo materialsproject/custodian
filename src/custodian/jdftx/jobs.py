@@ -2,8 +2,8 @@
 
 import logging
 import os
-import signal
 import shlex
+import signal
 import subprocess
 
 import psutil
@@ -55,9 +55,7 @@ class JDFTxJob(Job):
             open(os.path.join(directory, self.stderr_file), "w", buffering=1) as f_err,
         ):
             # use line buffering for stderr
-            self._process = subprocess.Popen(
-                shlex.split(cmd), cwd=directory, stdout=f_std, stderr=f_err, shell=False
-            )
+            self._process = subprocess.Popen(shlex.split(cmd), cwd=directory, stdout=f_std, stderr=f_err, shell=False)
             return self._process
 
     def postprocess(self, directory="./") -> None:
@@ -114,7 +112,7 @@ class JDFTxJob(Job):
                     logger.info(f"Process {pid} terminated gracefully")
                     return
                 except subprocess.TimeoutExpired:
-                    logger.warning(f"SIGTERM timeout (10s), sending SIGKILL")
+                    logger.warning("SIGTERM timeout (10s), sending SIGKILL")
 
             # Escalate to SIGKILL
             logger.info(f"Sending SIGKILL to process group {pgid}")

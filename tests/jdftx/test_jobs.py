@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 from unittest import mock
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import psutil
 
@@ -40,8 +40,8 @@ def test_jdftx_job_setup(jdftx_job, tmp_path):
 
 
 def test_jdftx_job_run(jdftx_job, tmp_path):
-    from unittest.mock import patch, MagicMock
     import subprocess
+    from unittest.mock import MagicMock
 
     # Mock Popen to simulate a running JDFTx process
     mock_popen = MagicMock(spec=subprocess.Popen)
@@ -55,8 +55,8 @@ def test_jdftx_job_run(jdftx_job, tmp_path):
 
 
 def test_jdftx_job_run_creates_output_files(jdftx_job, tmp_path):
-    from unittest.mock import patch, MagicMock
     import subprocess
+    from unittest.mock import MagicMock
 
     # Mock Popen to simulate a running JDFTx process
     mock_popen = MagicMock(spec=subprocess.Popen)
@@ -82,7 +82,7 @@ def test_jdftx_job_postprocess(jdftx_job, tmp_path):
 @mock.patch.object(JDFTxJob, "terminate_process", autospec=True)
 def test_jdftx_job_terminate(mock_terminate_process, mock_subprocess_run, mock_pid_exists, jdftx_job, tmp_path, caplog):
     import signal
-    from unittest.mock import patch, MagicMock
+    from unittest.mock import MagicMock
 
     # Mock the process to simulate a running JDFTx job
     mock_process = MagicMock()
@@ -94,14 +94,12 @@ def test_jdftx_job_terminate(mock_terminate_process, mock_subprocess_run, mock_p
     jdftx_job._process = mock_process
 
     # Test when JDFTx process exists - should use killpg, not killall
-    with patch("os.getpgid", return_value=12345):
-        with patch("os.killpg") as mock_killpg:
-            jdftx_job.terminate(str(tmp_path))
-            # Verify killpg was called with SIGTERM
-            mock_killpg.assert_called_once()
-            call_args = mock_killpg.call_args
-            assert call_args[0][1] == signal.SIGTERM
-
+    with patch("os.getpgid", return_value=12345), patch("os.killpg") as mock_killpg:
+        jdftx_job.terminate(str(tmp_path))
+        # Verify killpg was called with SIGTERM
+        mock_killpg.assert_called_once()
+        call_args = mock_killpg.call_args
+        assert call_args[0][1] == signal.SIGTERM
 
     mock_killpg.reset_mock()
 
@@ -110,7 +108,6 @@ def test_jdftx_job_terminate(mock_terminate_process, mock_subprocess_run, mock_p
         jdftx_job.terminate(str(tmp_path))
         # Should not raise, just log warning
         # The process should be terminated directly
-
 
     # Test when no _process attribute
     jdftx_job2 = JDFTxJob(jdftx_cmd="jdftx")

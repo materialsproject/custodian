@@ -2,8 +2,8 @@
 
 import logging
 import os
-import signal
 import shutil
+import signal
 import subprocess
 
 from monty.os.path import zpath
@@ -214,7 +214,7 @@ class Cp2kJob(Job):
                     logger.info(f"Process {pid} terminated gracefully")
                     return
                 except subprocess.TimeoutExpired:
-                    logger.warning(f"SIGTERM timeout (10s), sending SIGKILL")
+                    logger.warning("SIGTERM timeout (10s), sending SIGKILL")
 
             # Escalate to SIGKILL
             logger.info(f"Sending SIGKILL to process group {pgid}")
