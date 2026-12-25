@@ -1523,9 +1523,10 @@ class UnconvergedErrorHandler(ErrorHandler):
 
         elif not v.converged_ionic and is_valid_poscar("CONTCAR", directory):
             # Just continue optimizing and let other handlers fix ionic
-            # optimizer parameters. IBRION is not changed: RMM-DIIS (IBRION = 1) fails badly
-            # far from the minimum (https://vasp.at/wiki/Structure_optimization), and forcing it
-            # would turn e.g. an improved dimer search (IBRION = 44) into a minimization.
+            # optimizer parameters. IBRION is not changed: VASP recommends IBRION = 2 for diverse
+            # systems, as in high-throughput work (https://vasp.at/wiki/Structure_optimization),
+            # and a handler may have picked the current one on purpose (e.g. 1 after ZBRENT).
+            # Forcing 1 would also turn an improved dimer search (IBRION = 44) into a minimization.
             actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
 
         if actions:
