@@ -1076,9 +1076,29 @@ class VaspErrorHandler(ErrorHandler):
         return nbands
 
 
+def _has_partial_occupancies(outcar_path: str) -> bool:
+    """Whether the OUTCAR lists any partially occupied band, i.e. the system is treated as a metal."""
+    occupancies: list[float] = []
+    in_table = False
+    with zopen(outcar_path, mode="rt", encoding="utf-8") as file:
+        for line in file:
+            if "band energies" in line and "occupation" in line:
+                in_table = True
+            elif in_table:
+                if match := re.match(r"\s+\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)\s*$", line):
+                    occupancies.append(float(match[1]))
+                else:
+                    in_table = False
+    # Filled bands are printed as 2 without spin polarization and as 1 otherwise.
+    full = 2 if max(occupancies, default=0) > 1.5 else 1
+    return any(0.01 < occupancy / full < 0.99 for occupancy in occupancies)
+
+
 class LrfCommutatorHandler(ErrorHandler):
     """
     Corrects LRF_COMMUTATOR errors by setting LPEAD=True if not already set.
+    LPEAD is not supported for metals (https://vasp.at/wiki/LPEAD), so nothing
+    is changed if the OUTCAR shows partially occupied bands.
     Note that switching LPEAD=T can slightly change results versus the
     default due to numerical evaluation of derivatives.
     """
@@ -1118,12 +1138,16 @@ class LrfCommutatorHandler(ErrorHandler):
         actions = []
         vi = VaspInput.from_directory(directory)
 
-        if (
-            "lrf_comm" in self.errors
-            and load_outcar(zpath(os.path.join(directory, "OUTCAR"))).is_stopped is False
-            and not vi["INCAR"].get("LPEAD")
-        ):
-            actions.append({"dict": "INCAR", "action": {"_set": {"LPEAD": True}}})
+        outcar_path = zpath(os.path.join(directory, "OUTCAR"))
+        if "lrf_comm" in self.errors and load_outcar(outcar_path).is_stopped is False and not vi["INCAR"].get("LPEAD"):
+            if _has_partial_occupancies(outcar_path):
+                warnings.warn(
+                    "LRF_COMMUTATOR error in a system with partial occupancies. LPEAD = .TRUE. is not "
+                    "supported for metals (https://vasp.at/wiki/LPEAD), so it was not set.",
+                    UserWarning,
+                )
+            else:
+                actions.append({"dict": "INCAR", "action": {"_set": {"LPEAD": True}}})
 
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": list(self.errors), "actions": actions}
