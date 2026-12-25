@@ -115,7 +115,8 @@ class VaspJob(Job):
             auto_npar (bool): Whether to automatically tune NPAR to be sqrt(
                 number of cores) as recommended by VASP for DFT calculations.
                 Generally, this results in significant speedups. Defaults to
-                False. Set to False for HF, GW and RPA calculations.
+                False. Set to False for HF, GW and RPA calculations. NPAR is not
+                set if the INCAR already sets NCORE.
             auto_gamma (bool): Whether to automatically check if run is a
                 Gamma 1x1x1 run, and whether a Gamma optimized version of
                 VASP exists with ".gamma" appended to the name of the VASP
@@ -219,7 +220,9 @@ class VaspJob(Job):
                         # NPAR should not be set for Hessian matrix
                         # calculations, whether in DFPT or otherwise.
                         del incar["NPAR"]
-                    else:
+                    # VASP says not to set NCORE and NPAR together, and NPAR takes
+                    # precedence, so a user's NCORE is left in charge (https://vasp.at/wiki/NCORE).
+                    elif "NCORE" not in incar:
                         import multiprocessing
 
                         # try sge environment variable first
@@ -346,7 +349,8 @@ class VaspJob(Job):
             auto_npar (bool): Whether to automatically tune NPAR to be sqrt(
                 number of cores) as recommended by VASP for DFT calculations.
                 Generally, this results in significant speedups. Defaults to
-                True. Set to False for HF, GW and RPA calculations.
+                True. Set to False for HF, GW and RPA calculations. NPAR is not
+                set if the INCAR already sets NCORE.
             ediffg (float): Force convergence criteria for subsequent runs (
                 ignored for the initial run.)
             half_kpts_first_relax (bool): Whether to halve the kpoint grid
@@ -894,7 +898,8 @@ class VaspNEBJob(VaspJob):
             auto_npar (bool): Whether to automatically tune NPAR to be sqrt(
                 number of cores) as recommended by VASP for DFT calculations.
                 Generally, this results in significant speedups. Defaults to
-                True. Set to False for HF, GW and RPA calculations.
+                True. Set to False for HF, GW and RPA calculations. NPAR is not
+                set if the INCAR already sets NCORE.
             half_kpts (bool): Whether to halve the kpoint grid for NEB.
                 Speeds up convergence considerably. Defaults to False.
             auto_gamma (bool): Whether to automatically check if run is a
@@ -980,10 +985,12 @@ class VaspNEBJob(VaspJob):
                 # machine only)
                 ncores = os.environ.get("NSLOTS") or multiprocessing.cpu_count()
                 ncores = int(ncores)
-                for npar in range(int(math.sqrt(ncores)), ncores):
-                    if ncores % npar == 0:
-                        incar["NPAR"] = npar
-                        break
+                # NPAR would override a user's NCORE (https://vasp.at/wiki/NCORE).
+                if "NCORE" not in incar:
+                    for npar in range(int(math.sqrt(ncores)), ncores):
+                        if ncores % npar == 0:
+                            incar["NPAR"] = npar
+                            break
                 incar.write_file(os.path.join(directory, "INCAR"))
             except Exception:
                 pass
