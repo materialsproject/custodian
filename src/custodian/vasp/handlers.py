@@ -1532,8 +1532,20 @@ class UnconvergedErrorHandler(ErrorHandler):
             if v.incar.get("LHFCALC", False):
                 # ALGO = All/Damped fail with tetrahedron smearing (ISMEAR < 0; the default is 1).
                 if v.incar.get("ISMEAR", 1) >= 0:
+                    # For hybrid relaxations VASP advises ALGO = All with NELMDL = 3, which does not work
+                    # reliably in VASP 5 (https://vasp.at/wiki/NELMDL).
+                    delay = {}
+                    if (
+                        v.incar.get("NSW", 0) > 0
+                        and v.incar.get("IBRION") in {1, 2, 3}
+                        and v.incar.get("NELMDL", 0) < 3
+                        and not str(v.vasp_version).startswith("5")
+                    ):
+                        delay = {"NELMDL": 3}
                     if algo not in {"all", "damped"}:
-                        actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
+                        actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1, **delay}}})
+                    elif algo == "all" and delay:
+                        actions.append({"dict": "INCAR", "action": {"_set": delay}})
                     # See the VASP manual section on LHFCALC for more information.
                     elif algo == "all":
                         actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Damped", "TIME": 0.5}}})
