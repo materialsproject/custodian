@@ -158,6 +158,7 @@ class TestVaspNEBJob:
             "PROCAR",
             "OSZICAR",
             "OUTCAR",
+            "TAUCAR",
             "WAVECAR",
             "XDATCAR",
         ]
@@ -691,6 +692,13 @@ class TestVaspJobPostprocess:
         for file in ("INCAR", "OUTCAR", "vasp.out"):
             assert (pp_dir / file).is_file()
             assert (pp_dir / f"{file}.relax1").is_file()
+
+    @pytest.mark.parametrize("final", [True, False])
+    def test_taucar_is_suffixed(self, pp_dir, final) -> None:
+        (pp_dir / "TAUCAR").write_text("tau\n")
+        VaspJob(["vasp"], final=final, suffix=".relax1").postprocess()
+        assert (pp_dir / "TAUCAR.relax1").read_text() == "tau\n"
+        assert (pp_dir / "TAUCAR").exists() is not final
 
     @pytest.mark.parametrize("final", [True, False])
     def test_no_suffix_leaves_files(self, pp_dir, final) -> None:
@@ -1377,6 +1385,13 @@ class TestVaspNEBJobPostprocess:
             assert (pp_neb / f"{file}.neb").is_file()
         assert (pp_neb / "01" / "OUTCAR").is_file()
         assert (pp_neb / "01" / "OUTCAR.neb").is_file()
+
+    @pytest.mark.parametrize("final", [True, False])
+    def test_taucar_is_suffixed(self, pp_neb, final) -> None:
+        (pp_neb / "01" / "TAUCAR").write_text("tau\n")
+        VaspNEBJob(["vasp"], final=final, suffix=".neb").postprocess()
+        assert (pp_neb / "01" / "TAUCAR.neb").read_text() == "tau\n"
+        assert (pp_neb / "01" / "TAUCAR").exists() is not final
 
     def test_no_suffix_noop(self, pp_neb) -> None:
         before = sorted(str(path.relative_to(pp_neb)) for path in pp_neb.rglob("*"))

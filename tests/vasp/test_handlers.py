@@ -254,6 +254,7 @@ class VaspErrorHandlerTest(MatSciTest):
     def test_brmix(self) -> None:
         handler = VaspErrorHandler("vasp.brmix")
         assert handler.check() is True
+        Path("TAUCAR").write_text("dummy")
 
         # The first (no good OUTCAR) correction: linear mixing (ISPIN = 2)
         dct = handler.correct()
@@ -279,6 +280,7 @@ class VaspErrorHandlerTest(MatSciTest):
         vi = VaspInput.from_directory(".")
         assert vi["INCAR"]["ISYM"] == 0
         assert not os.path.isfile("CHGCAR")
+        assert not os.path.isfile("TAUCAR")
 
         shutil.copy("INCAR.nelect", "INCAR")
         handler = VaspErrorHandler("vasp.brmix")
@@ -342,7 +344,11 @@ class VaspErrorHandlerTest(MatSciTest):
         shutil.copy("CONTCAR.eddav_eddrmm", "CONTCAR")
         handler = VaspErrorHandler("vasp.eddrmm")
         assert handler.check() is True
+        for fname in ("CHGCAR", "TAUCAR", "WAVECAR"):
+            Path(fname).write_text("dummy")
         assert handler.correct()["errors"] == ["eddrmm"]
+        for fname in ("CHGCAR", "TAUCAR", "WAVECAR"):
+            assert not os.path.isfile(fname)
         incar = Incar.from_file("INCAR")
         assert incar["ALGO"] == "Normal"
         assert handler.correct()["errors"] == ["eddrmm"]
@@ -372,8 +378,10 @@ class VaspErrorHandlerTest(MatSciTest):
 
         handler = VaspErrorHandler("vasp.edddav")
         assert handler.check() is True
+        Path("TAUCAR").write_text("dummy")
         assert handler.correct()["errors"] == ["edddav"]
         assert not os.path.isfile("CHGCAR")
+        assert not os.path.isfile("TAUCAR")
         p = Structure.from_file("POSCAR")
         c = Structure.from_file("CONTCAR")
         assert p == c
@@ -676,6 +684,7 @@ class AliasingErrorHandlerTest(MatSciTest):
         assert dct["actions"] == [
             {"action": {"_set": {"NGX": 34}}, "dict": "INCAR"},
             {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+            {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
             {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
         ]
 
@@ -689,6 +698,7 @@ class AliasingErrorHandlerTest(MatSciTest):
         assert dct["actions"] == [
             {"action": {"_unset": {"NGY": 1, "NGZ": 1}}, "dict": "INCAR"},
             {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+            {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
             {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
         ]
 
@@ -1046,7 +1056,7 @@ class ZpotrfErrorHandlerTest(MatSciTest):
         if isif is not None:
             incar["ISIF"] = isif
         incar.write_file("INCAR")
-        for fname in ("CHGCAR", "WAVECAR"):
+        for fname in ("CHGCAR", "TAUCAR", "WAVECAR"):
             Path(fname).write_text("dummy")
         handler = VaspErrorHandler("vasp.out")
         assert handler.check() is True
@@ -1057,11 +1067,12 @@ class ZpotrfErrorHandlerTest(MatSciTest):
         assert Structure.from_file("POSCAR") == structure
         assert Incar.from_file("INCAR") == incar
         assert os.path.isfile("CHGCAR")
+        assert os.path.isfile("TAUCAR")
         assert os.path.isfile("WAVECAR")
 
     @pytest.mark.parametrize(("oszicar", "close_contact"), [("OSZICAR.empty", True), ("OSZICAR.one_step", False)])
     def test_delete_chgcar_wavecar(self, oszicar, close_contact) -> None:
-        """CHGCAR/WAVECAR are deleted only when the structure is changed."""
+        """CHGCAR/TAUCAR/WAVECAR are deleted only when the structure is changed."""
         shutil.copy(oszicar, "OSZICAR")
         if close_contact:
             structure = Structure.from_file("POSCAR")
@@ -1069,12 +1080,13 @@ class ZpotrfErrorHandlerTest(MatSciTest):
             coords[0] += 1.4
             structure.replace(4, "O", coords, coords_are_cartesian=True)
             structure.to(filename="POSCAR")
-        for fname in ("CHGCAR", "WAVECAR"):
+        for fname in ("CHGCAR", "TAUCAR", "WAVECAR"):
             Path(fname).write_text("dummy")
         handler = VaspErrorHandler("vasp.out")
         assert handler.check() is True
         handler.correct()
         assert os.path.isfile("CHGCAR") is not close_contact
+        assert os.path.isfile("TAUCAR") is not close_contact
         assert os.path.isfile("WAVECAR") is not close_contact
 
     def test_static_run_unrecoverable(self) -> None:
@@ -1097,13 +1109,14 @@ class ZpotrfErrorHandlerTest(MatSciTest):
         incar = Incar.from_file("INCAR")
         incar["ICHARG"] = 11
         incar.write_file("INCAR")
-        for fname in ("CHGCAR", "WAVECAR"):
+        for fname in ("CHGCAR", "TAUCAR", "WAVECAR"):
             Path(fname).write_text("dummy")
         handler = VaspErrorHandler("vasp.out")
         assert handler.check() is True
         dct = handler.correct()
         assert not any("file" in a for a in dct["actions"])
         assert os.path.isfile("CHGCAR")
+        assert os.path.isfile("TAUCAR")
         assert os.path.isfile("WAVECAR")
 
     def test_potim_correction(self) -> None:
@@ -1620,6 +1633,42 @@ def test_coef_chgcar_restart(tmp_path, initial, chgcar, expected) -> None:
     assert Incar.from_file(tmp_path / "INCAR") == expected
     if chgcar is not None:
         assert (tmp_path / "CHGCAR").read_bytes() == chgcar
+
+
+@pytest.mark.parametrize(
+    ("initial", "chgcar", "taucar", "restart"),
+    [
+        ({"METAGGA": "R2SCAN"}, b"charge density", b"kinetic energy density", True),
+        ({"METAGGA": "R2SCAN", "ICHARG": 2}, b"charge density", b"kinetic energy density", True),
+        ({"METAGGA": "R2SCAN"}, b"charge density", None, False),
+        ({"METAGGA": "R2SCAN"}, b"charge density", b"", False),
+        ({"METAGGA": "R2SCAN"}, None, b"kinetic energy density", False),
+        ({"METAGGA": "R2SCAN"}, b"", b"kinetic energy density", False),
+        ({"METAGGA": "R2SCAN", "ICHARG": 11}, b"charge density", b"kinetic energy density", False),
+        ({"METAGGA": "None"}, b"charge density", None, True),
+    ],
+)
+def test_coef_taucar_restart(tmp_path, initial, chgcar, taucar, restart) -> None:
+    Incar(initial).write_file(tmp_path / "INCAR")
+    initial_incar = Incar.from_file(tmp_path / "INCAR")
+    shutil.copy(f"{TEST_FILES}/vasp6.coef", tmp_path / "vasp.out")
+    (tmp_path / "WAVECAR").touch()
+    for fname, content in (("CHGCAR", chgcar), ("TAUCAR", taucar)):
+        if content is not None:
+            (tmp_path / fname).write_bytes(content)
+
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    assert handler.correct(directory=tmp_path)["errors"] == ["coef"]
+    assert not (tmp_path / "WAVECAR").exists()
+    incar = Incar.from_file(tmp_path / "INCAR")
+    if restart:
+        assert incar["ICHARG"] == 1
+    else:
+        assert incar == initial_incar
+    for fname, content in (("CHGCAR", chgcar), ("TAUCAR", taucar)):
+        if content is not None:
+            assert (tmp_path / fname).read_bytes() == content
 
 
 KPOINTS_TRANS_MSG = "internal error in GENERATE_KPOINTS_TRANS: number of G-vector changed in star\n"
