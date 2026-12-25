@@ -561,6 +561,17 @@ class TestVaspJobSetup:
         VaspJob(["vasp"], auto_npar=True).setup()
         assert "NPAR" not in Incar.from_file("INCAR")
 
+    def test_auto_npar_respects_ncore(self, vasp_dir) -> None:
+        """NPAR would take precedence over NCORE, so it must not be added."""
+        incar = Incar.from_file("INCAR")
+        del incar["NPAR"]
+        incar["NCORE"] = 4
+        incar.write_file("INCAR")
+        VaspJob(["vasp"], auto_npar=True).setup()
+        incar = Incar.from_file("INCAR")
+        assert "NPAR" not in incar
+        assert incar["NCORE"] == 4
+
     def test_auto_npar_missing_incar_is_ignored(self, tmp_path, monkeypatch) -> None:
         monkeypatch.chdir(tmp_path)
         VaspJob(["vasp"], auto_npar=True, backup=False).setup()
