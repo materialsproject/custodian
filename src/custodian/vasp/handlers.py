@@ -243,7 +243,7 @@ def _uses_linear_mixing(incar: dict) -> bool:
 def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
     """Return corrections for a non-orthogonal EDWAV gradient.
 
-    Without a simultaneous algo_tet, the ladder is: a different ALGO if ALGO = All/Damped,
+    Without a simultaneous algo_tet, the ladder is: ALGO = Normal if ALGO = All/Damped,
     then a one-off 10% increase in NBANDS, then unrecoverable. At most two corrections are made.
 
     Args:
@@ -279,7 +279,9 @@ def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter,
         return []
     error_count["grad_not_orth"] += 1
     if fallback:
-        return fallback
+        # For this crash with ALGO = All from random orbitals, VASP advises converging with
+        # ALGO = Normal first, not Fast (https://vasp.at/wiki/Known_issues).
+        return [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
     if error_count["grad_not_orth_nbands"] == 0 and (
         nbands := incar.get("NBANDS") or VaspErrorHandler._get_nbands_from_outcar(directory)
     ):
