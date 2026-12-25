@@ -1521,13 +1521,12 @@ class UnconvergedErrorHandler(ErrorHandler):
                     if not all(v.incar.get(k, "") == val for k, val in new_settings.items()):
                         actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
-        elif not v.converged_ionic:
+        elif not v.converged_ionic and is_valid_poscar("CONTCAR", directory):
             # Just continue optimizing and let other handlers fix ionic
             # optimizer parameters. IBRION is not changed: RMM-DIIS (IBRION = 1) fails badly
             # far from the minimum (https://vasp.at/wiki/Structure_optimization), and forcing it
             # would turn e.g. an improved dimer search (IBRION = 44) into a minimization.
-            if is_valid_poscar("CONTCAR", directory):
-                actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
+            actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
 
         if actions:
             vi = VaspInput.from_directory(directory)
