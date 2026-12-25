@@ -398,7 +398,7 @@ class VaspErrorHandlerTest(MatSciTest):
         assert handler.check() is True
         assert "grad_not_orth" in handler.correct()["errors"]
         incar = Incar.from_file("INCAR")
-        assert incar["ALGO"] == "Fast"
+        assert incar["ALGO"] == "Normal"
 
         shutil.copy("INCAR.hybrid_normal", "INCAR")
         handler = VaspErrorHandler("vasp.gradient_not_orthogonal")
@@ -1382,13 +1382,12 @@ def test_stderr_gradient_not_orthogonal(tmp_path, algo, functional) -> None:
     stderr = tmp_path / "std_err.txt"
     stderr.write_text(GRAD_NOT_ORTH)
     handler = StdErrHandler()
-    fallback_algo = "Normal" if functional or algo == "Normal" else "Fast"
     expected = [
         [{"dict": "INCAR", "action": {"_set": {"NBANDS": 44}}}],
         [],
     ]
     if algo != "Normal":
-        expected.insert(0, [{"dict": "INCAR", "action": {"_set": {"ALGO": fallback_algo}}}])
+        expected.insert(0, [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}])
     for actions in expected:
         assert handler.check(directory=tmp_path)
         with pytest.warns(UserWarning, match="TAUCAR"):
@@ -1396,7 +1395,7 @@ def test_stderr_gradient_not_orthogonal(tmp_path, algo, functional) -> None:
         assert result["errors"] == ["grad_not_orth"]
         assert result["actions"] == actions
     incar = Incar.from_file(tmp_path / "INCAR")
-    assert (incar["NBANDS"], incar["ALGO"]) == (44, fallback_algo)
+    assert (incar["NBANDS"], incar["ALGO"]) == (44, "Normal")
     with tarfile.open(tmp_path / "error.1.tar.gz") as backup:
         assert "error.1/std_err.txt" in backup.getnames()
 
@@ -1431,14 +1430,14 @@ def test_gradient_not_orthogonal_without_nbands(tmp_path) -> None:
     assert handler.check(directory=tmp_path)
     with pytest.warns(UserWarning, match="Intel-compiled VASP on AMD"):
         result = handler.correct(directory=tmp_path)
-    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}}]
+    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
     assert handler.error_count["grad_not_orth"] == 1
 
     Incar({"ALGO": "All"}).write_file(tmp_path / "INCAR")
     assert handler.check(directory=tmp_path)
     with pytest.warns(UserWarning, match="TAUCAR"):
         result = handler.correct(directory=tmp_path)
-    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}}]
+    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
 
     Incar({"ALGO": "All"}).write_file(tmp_path / "INCAR")
     assert handler.check(directory=tmp_path)
@@ -1859,6 +1858,71 @@ def test_unconverged_metagga_already_all(tmp_path) -> None:
     dct = handler.correct(directory=tmp_path)
     assert dct["actions"]
     assert all(a["action"]["_set"].get("ALGO") != "All" for a in dct["actions"])
+
+
+def test_unconverged_metagga_unset_ismear(tmp_path, monkeypatch) -> None:
+    """ISMEAR defaults to 1, so a meta-GGA run that leaves it unset goes straight to ALGO = All."""
+    for name in ("KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    incar = Incar({"METAGGA": "R2SCAN", "ALGO": "Fast"})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}}]
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ({"IBRION": 2}, 1),
+        ({"IBRION": 44}, 44),  # improved dimer search
+        ({"IBRION": 3, "IOPT": 7, "POTIM": 0}, 3),  # VTST optimizer
+    ],
+)
+def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> None:
+    """An unconverged relaxation restarts with IBRION = 1, unless another method is doing the work."""
+    for name in ("INCAR", "KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    shutil.copy(tmp_path / "POSCAR", tmp_path / "CONTCAR")
+    incar = Incar.from_file(tmp_path / "INCAR")
+    incar.update(tags | {"NSW": 2})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(incar=incar, converged=False, converged_electronic=True, converged_ionic=False)
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert {"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}} in dct["actions"]
+    assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == expected
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [({}, 0.05), ({"TIME": 0.05}, None), ({"ISPIN": 1}, None), ({"LDAU": False}, None)],
+)
+def test_dftu_time_step(tmp_path, monkeypatch, tags, expected) -> None:
+    """A magnetic DFT+U run gets a small TIME on ALGO = All before the mixing fallback."""
+    shutil.copytree(f"{TEST_FILES}/nonconv", tmp_path, dirs_exist_ok=True)
+    incar = Incar.from_file(tmp_path / "INCAR")
+    incar.update({"ALGO": "All", "ISMEAR": 0, "ISPIN": 2, "LDAU": True} | tags)
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    for handler in (NonConvergingErrorHandler(nionic_steps=3), UnconvergedErrorHandler()):
+        incar.write_file(tmp_path / "INCAR")
+        settings = handler.correct(directory=str(tmp_path))["actions"][0]["action"]["_set"]
+        if expected:
+            assert settings == {"TIME": expected}
+        else:
+            assert "TIME" not in settings
 
 
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
@@ -2876,6 +2940,8 @@ def test_pssyevx_keeps_recommended_all(tmp_path, incar, expected) -> None:
     [
         ({"ALGO": "Normal", "IBRION": 2, "POTIM": 0.5}, [{"dict": "INCAR", "action": {"_set": {"POTIM": 0.25}}}]),
         ({"ALGO": "Normal", "IBRION": -1}, None),
+        ({"ALGO": "Normal"}, None),  # static run: IBRION defaults to -1
+        ({"ALGO": "Normal", "NSW": 50}, [{"dict": "INCAR", "action": {"_set": {"POTIM": 0.25}}}]),
     ],
 )
 def test_positive_energy_on_normal(tmp_path, incar, expected) -> None:

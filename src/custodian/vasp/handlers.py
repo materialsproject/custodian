@@ -184,6 +184,22 @@ def _get_algo(incar: Incar) -> str:
     return _ALGO_BY_FIRST_LETTER.get(algo[0], algo)
 
 
+def _dftu_time_step(incar: dict) -> dict[str, float]:
+    """TIME = 0.05 for a spin-polarized DFT+U run that does not converge with ALGO = All.
+
+    VASP calls this small step crucial (https://vasp.at/wiki/Troubleshooting_electronic_convergence).
+
+    Args:
+        incar: INCAR of the run.
+
+    Returns:
+        dict[str, float]: The new TIME, or nothing for other runs or if TIME is already that small.
+    """
+    if incar.get("ISPIN", 1) == 2 and incar.get("LDAU") and incar.get("TIME", 0.4) > 0.05:
+        return {"TIME": 0.05}
+    return {}
+
+
 def _fallback_algo(incar: Incar) -> str:
     """Return a stable ALGO to fall back to.
 
@@ -254,7 +270,7 @@ def _uses_linear_mixing(incar: dict) -> bool:
 def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
     """Return corrections for a non-orthogonal EDWAV gradient.
 
-    Without a simultaneous algo_tet, the ladder is: a different ALGO if ALGO = All/Damped,
+    Without a simultaneous algo_tet, the ladder is: ALGO = Normal if ALGO = All/Damped,
     then a one-off 10% increase in NBANDS, then unrecoverable. At most two corrections are made.
 
     Args:
@@ -290,7 +306,9 @@ def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter,
         return []
     error_count["grad_not_orth"] += 1
     if fallback:
-        return fallback
+        # For this crash with ALGO = All from random orbitals, VASP advises converging with
+        # ALGO = Normal first, not Fast (https://vasp.at/wiki/Known_issues).
+        return [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
     if error_count["grad_not_orth_nbands"] == 0 and (
         nbands := incar.get("NBANDS") or VaspErrorHandler._get_nbands_from_outcar(directory)
     ):
@@ -1530,7 +1548,7 @@ class UnconvergedErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"AMIN": 0.01}}})
 
             if (
-                v.incar.get("ISMEAR", -1) >= 0
+                v.incar.get("ISMEAR", 1) >= 0
                 and v.incar.get("METAGGA", "--") != "--"
                 and algo != "all"
                 and not 50 <= v.incar.get("IALGO", 38) <= 59
@@ -1569,6 +1587,8 @@ class UnconvergedErrorHandler(ErrorHandler):
                     # NB: default for ISMEAR is 1. To avoid algo_tet errors, only set
                     # ALGO = ALL if ISMEAR >= 0
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
+                elif algo == "all" and (time_step := _dftu_time_step(v.incar)):
+                    actions.append({"dict": "INCAR", "action": {"_set": time_step}})
                 else:
                     # Try linear mixing (https://vasp.at/wiki/AMIX_MAG) as last resort. No NELMDL:
                     # its default is 0 when a WAVECAR is read (https://vasp.at/wiki/NELMDL).
@@ -1578,9 +1598,13 @@ class UnconvergedErrorHandler(ErrorHandler):
                         actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
         elif not v.converged_ionic:
-            # Just continue optimizing and let other handlers fix ionic
-            # optimizer parameters
-            actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": 1}}})
+            # Just continue optimizing with RMM-DIIS, which is efficient close to a minimum
+            # (https://vasp.at/wiki/Structure_optimization), and let other handlers fix ionic optimizer
+            # parameters. An improved dimer search (IBRION = 44) is not turned into a minimization, and a
+            # VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
+            vi = VaspInput.from_directory(directory)
+            if vi["INCAR"].get("IBRION") != 44 and not vi["INCAR"].get("IOPT"):
+                actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": 1}}})
             if is_valid_poscar("CONTCAR", directory):
                 actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
 
@@ -2050,6 +2074,8 @@ class NonConvergingErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
             elif algo == "normal" and incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(incar):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
+            elif algo == "all" and (time_step := _dftu_time_step(incar)):
+                actions.append({"dict": "INCAR", "action": {"_set": time_step}})
             elif (
                 algo == "all" or (algo == "normal" and (incar.get("ISMEAR", 1) < 0 or _is_potential_only(incar)))
             ) and not _uses_linear_mixing(incar):
@@ -2367,7 +2393,9 @@ class PositiveEnergyErrorHandler(ErrorHandler):
             VaspModder(vi=vi, directory=directory).apply_actions(actions)
             return {"errors": ["Positive energy"], "actions": actions}
         # decrease POTIM if ALGO is 'normal' and IBRION != -1 (i.e. it's not a static calculation)
-        if algo == "normal" and vi["INCAR"].get("IBRION", 1) > -1:
+        # IBRION defaults to -1 for NSW = -1 or 0, and to 0 otherwise (https://vasp.at/wiki/IBRION).
+        ibrion = vi["INCAR"].get("IBRION", -1 if vi["INCAR"].get("NSW", 0) in (-1, 0) else 0)
+        if algo == "normal" and ibrion > -1:
             potim = round(vi["INCAR"].get("POTIM", 0.5) / 2.0, 2)
             actions = [{"dict": "INCAR", "action": {"_set": {"POTIM": potim}}}]
             VaspModder(vi=vi, directory=directory).apply_actions(actions)
