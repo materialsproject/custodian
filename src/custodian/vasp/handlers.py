@@ -27,7 +27,7 @@ from pymatgen.analysis.molecule_structure_comparator import CovalentRadius
 from pymatgen.core.periodic_table import Element
 from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.inputs import Incar, Kpoints, Poscar, VaspInput
-from pymatgen.io.vasp.outputs import Oszicar
+from pymatgen.io.vasp.outputs import Oszicar, Outcar
 from pymatgen.io.vasp.sets import MPScanRelaxSet
 from pymatgen.transformations.standard_transformations import SupercellTransformation
 
@@ -193,6 +193,14 @@ def _fallback_algo(incar: Incar) -> str:
     if str(incar.get("METAGGA", "None")).lower() == "none" and not incar.get("LHFCALC", False):
         return "Fast"
     return "Normal"
+
+
+def _is_potential_only(incar: dict) -> bool:
+    """Whether the functional is only a potential (e.g. MBJ), which rules out ALGO = All and Damped.
+
+    The direct optimizers need an energy functional (https://vasp.at/wiki/ALGO).
+    """
+    return str(incar.get("METAGGA", "None")).upper() in {"MBJ", "LMBJ"} or incar.get("LSFBXC") is True
 
 
 # BMIX ~ 0 gives linear mixing; 0 itself crashes some VASP versions (https://vasp.at/wiki/AMIX_MAG).
@@ -860,12 +868,15 @@ class VaspErrorHandler(ErrorHandler):
                 ]
 
             # This sometimes comes up with ALGO = Fast. We will switch the ALGO.
-            # ALGO = All fails with tetrahedron smearing (ISMEAR < 0), so fall back to Normal there.
-            if _get_algo(vi["INCAR"]) != "all":
-                if vi["INCAR"].get("ISMEAR", 1) >= 0:
-                    actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
-                elif _get_algo(vi["INCAR"]) != "normal":
+            # ALGO = All fails with tetrahedron smearing (ISMEAR < 0) and is unusable with
+            # potential-only functionals, so fall back to Normal there.
+            if _is_potential_only(vi["INCAR"]) or (
+                _get_algo(vi["INCAR"]) != "all" and vi["INCAR"].get("ISMEAR", 1) < 0
+            ):
+                if _get_algo(vi["INCAR"]) != "normal":
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
+            elif _get_algo(vi["INCAR"]) != "all":
+                actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
 
             # This can sometimes be due to load-balancing issues for small systems.
             # See bottom of https://www.vasp.at/wiki/index.php/NCORE. A.S.R. ran some
@@ -894,7 +905,7 @@ class VaspErrorHandler(ErrorHandler):
             algo_action = None
             if algo in {"veryfast", "fast"}:
                 algo_action = {"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}
-            elif algo == "normal" and vi["INCAR"].get("ISMEAR", 1) >= 0:
+            elif algo == "normal" and vi["INCAR"].get("ISMEAR", 1) >= 0 and not _is_potential_only(vi["INCAR"]):
                 algo_action = {"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}}
             if algo_action:
                 # Copy CONTCAR to POSCAR if CONTCAR has already been populated.
@@ -1080,9 +1091,24 @@ class VaspErrorHandler(ErrorHandler):
         return nbands
 
 
+def _has_partial_occupancies(outcar: Outcar) -> bool:
+    """Whether the OUTCAR lists any partially occupied band, i.e. the system is treated as a metal."""
+    tables = outcar.read_table_pattern(
+        header_pattern=r"band No\.\s+band energies\s+occupation",
+        row_pattern=r"\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)",
+        footer_pattern=r"",
+        last_one_only=False,
+    )
+    # Filled bands are printed as 2 without spin polarization and as 1 otherwise.
+    full = 1 if outcar.spin or outcar.noncollinear else 2
+    return any(0.01 < float(row[0]) / full < 0.99 for table in tables for row in table)
+
+
 class LrfCommutatorHandler(ErrorHandler):
     """
     Corrects LRF_COMMUTATOR errors by setting LPEAD=True if not already set.
+    LPEAD is not supported for metals (https://vasp.at/wiki/LPEAD), so nothing
+    is changed if the OUTCAR shows partially occupied bands.
     Note that switching LPEAD=T can slightly change results versus the
     default due to numerical evaluation of derivatives.
     """
@@ -1122,12 +1148,16 @@ class LrfCommutatorHandler(ErrorHandler):
         actions = []
         vi = VaspInput.from_directory(directory)
 
-        if (
-            "lrf_comm" in self.errors
-            and load_outcar(zpath(os.path.join(directory, "OUTCAR"))).is_stopped is False
-            and not vi["INCAR"].get("LPEAD")
-        ):
-            actions.append({"dict": "INCAR", "action": {"_set": {"LPEAD": True}}})
+        outcar = load_outcar(zpath(os.path.join(directory, "OUTCAR")))
+        if "lrf_comm" in self.errors and outcar.is_stopped is False and not vi["INCAR"].get("LPEAD"):
+            if _has_partial_occupancies(outcar):
+                warnings.warn(
+                    "LRF_COMMUTATOR error in a system with partial occupancies. LPEAD = .TRUE. is not "
+                    "supported for metals (https://vasp.at/wiki/LPEAD), so it was not set.",
+                    UserWarning,
+                )
+            else:
+                actions.append({"dict": "INCAR", "action": {"_set": {"LPEAD": True}}})
 
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": list(self.errors), "actions": actions}
@@ -1484,6 +1514,7 @@ class UnconvergedErrorHandler(ErrorHandler):
                 and v.incar.get("METAGGA", "--") != "--"
                 and algo != "all"
                 and not 50 <= v.incar.get("IALGO", 38) <= 59
+                and not _is_potential_only(v.incar)
             ):
                 # If meta-GGA, go straight to Algo = All only if ISMEAR is greater or equal 0.
                 # Algo = All is recommended in the VASP manual and some meta-GGAs explicitly
@@ -1514,7 +1545,7 @@ class UnconvergedErrorHandler(ErrorHandler):
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}})
                 elif algo == "fast":
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
-                elif algo == "normal" and v.incar.get("ISMEAR", 1) >= 0:
+                elif algo == "normal" and v.incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(v.incar):
                     # NB: default for ISMEAR is 1. To avoid algo_tet errors, only set
                     # ALGO = ALL if ISMEAR >= 0
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
@@ -1982,6 +2013,7 @@ class NonConvergingErrorHandler(ErrorHandler):
             (incar.get("LHFCALC", False) or incar.get("METAGGA", "none").lower() != "none")
             and algo not in {"all", "damped"}
             and incar.get("ISMEAR", 1) >= 0
+            and not _is_potential_only(incar)
         ):
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
 
@@ -1996,11 +2028,11 @@ class NonConvergingErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": faster}}})
             elif algo == "fast":
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
-            elif algo == "normal" and incar.get("ISMEAR", 1) >= 0:
+            elif algo == "normal" and incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(incar):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
-            elif (algo == "all" or (algo == "normal" and incar.get("ISMEAR", 1) < 0)) and not _uses_linear_mixing(
-                incar
-            ):
+            elif (
+                algo == "all" or (algo == "normal" and (incar.get("ISMEAR", 1) < 0 or _is_potential_only(incar)))
+            ) and not _uses_linear_mixing(incar):
                 # Try linear mixing (https://vasp.at/wiki/AMIX_MAG). Increasing BMIX should only be
                 # based on the dielectric eigenvalues in the OUTCAR (https://vasp.at/wiki/BMIX), so
                 # there is no further mixing step.
