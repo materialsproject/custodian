@@ -195,6 +195,14 @@ def _fallback_algo(incar: Incar) -> str:
     return "Normal"
 
 
+def _is_potential_only(incar: dict) -> bool:
+    """Whether the functional is only a potential (e.g. MBJ), which rules out ALGO = All and Damped.
+
+    The direct optimizers need an energy functional (https://vasp.at/wiki/ALGO).
+    """
+    return str(incar.get("METAGGA", "None")).upper() in {"MBJ", "LMBJ"} or incar.get("LSFBXC") is True
+
+
 # BMIX ~ 0 gives linear mixing; 0 itself crashes some VASP versions (https://vasp.at/wiki/AMIX_MAG).
 _LINEAR_BMIX = 0.0001
 
@@ -860,7 +868,10 @@ class VaspErrorHandler(ErrorHandler):
                 ]
 
             # This sometimes comes up with ALGO = Fast. We will switch the ALGO.
-            if _get_algo(vi["INCAR"]) != "all":
+            if _is_potential_only(vi["INCAR"]):
+                if _get_algo(vi["INCAR"]) != "normal":
+                    actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
+            elif _get_algo(vi["INCAR"]) != "all":
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
 
             # This can sometimes be due to load-balancing issues for small systems.
@@ -890,7 +901,7 @@ class VaspErrorHandler(ErrorHandler):
             algo_action = None
             if algo in {"veryfast", "fast"}:
                 algo_action = {"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}
-            elif algo == "normal" and vi["INCAR"].get("ISMEAR", 1) >= 0:
+            elif algo == "normal" and vi["INCAR"].get("ISMEAR", 1) >= 0 and not _is_potential_only(vi["INCAR"]):
                 algo_action = {"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}}
             if algo_action:
                 # Copy CONTCAR to POSCAR if CONTCAR has already been populated.
@@ -1480,6 +1491,7 @@ class UnconvergedErrorHandler(ErrorHandler):
                 and v.incar.get("METAGGA", "--") != "--"
                 and algo != "all"
                 and not 50 <= v.incar.get("IALGO", 38) <= 59
+                and not _is_potential_only(v.incar)
             ):
                 # If meta-GGA, go straight to Algo = All only if ISMEAR is greater or equal 0.
                 # Algo = All is recommended in the VASP manual and some meta-GGAs explicitly
@@ -1509,7 +1521,7 @@ class UnconvergedErrorHandler(ErrorHandler):
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}})
                 elif algo == "fast":
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
-                elif algo == "normal" and v.incar.get("ISMEAR", 1) >= 0:
+                elif algo == "normal" and v.incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(v.incar):
                     # NB: default for ISMEAR is 1. To avoid algo_tet errors, only set
                     # ALGO = ALL if ISMEAR >= 0
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
@@ -1972,10 +1984,11 @@ class NonConvergingErrorHandler(ErrorHandler):
         # Damped is the preferred algorithm for hybrids, so don't switch it back to All (this
         # would also fight UnconvergedErrorHandler, which moves hybrids from All to Damped).
         # I am using "none" here because METAGGA is a string variable and this is the default
-        if (incar.get("LHFCALC", False) or incar.get("METAGGA", "none").lower() != "none") and algo not in {
-            "all",
-            "damped",
-        }:
+        if (
+            (incar.get("LHFCALC", False) or incar.get("METAGGA", "none").lower() != "none")
+            and algo not in {"all", "damped"}
+            and not _is_potential_only(incar)
+        ):
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
 
         # Ladder from VeryFast to Fast to Normal to All
@@ -1987,11 +2000,11 @@ class NonConvergingErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}})
             elif algo == "fast":
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
-            elif algo == "normal" and incar.get("ISMEAR", 1) >= 0:
+            elif algo == "normal" and incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(incar):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
-            elif (algo == "all" or (algo == "normal" and incar.get("ISMEAR", 1) < 0)) and not _uses_linear_mixing(
-                incar
-            ):
+            elif (
+                algo == "all" or (algo == "normal" and (incar.get("ISMEAR", 1) < 0 or _is_potential_only(incar)))
+            ) and not _uses_linear_mixing(incar):
                 # Try linear mixing (https://vasp.at/wiki/AMIX_MAG). Increasing BMIX should only be
                 # based on the dielectric eigenvalues in the OUTCAR (https://vasp.at/wiki/BMIX), so
                 # there is no further mixing step.
