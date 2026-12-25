@@ -1,10 +1,11 @@
+import os
 import socket
 import tarfile
 from pathlib import Path
 
 import pytest
 
-from custodian.utils import backup, get_execution_host_info, tracked_lru_cache
+from custodian.utils import backup, convert_to_unix_line_endings, get_execution_host_info, tracked_lru_cache
 
 
 def test_cache_and_clear() -> None:
@@ -127,3 +128,44 @@ def test_get_execution_host_info_unknown_when_socket_fails(monkeypatch) -> None:
     monkeypatch.delenv("SGE_O_HOST", raising=False)
     monkeypatch.setattr(socket, "gethostname", broken)
     assert get_execution_host_info() == ("unknown", "unknown")
+
+
+def test_convert_to_unix_line_endings(tmp_path) -> None:
+    crlf, lf = tmp_path / "crlf", tmp_path / "lf"
+    crlf.write_bytes(b"H2\r\n1.0\r\n")
+    crlf.chmod(0o640)
+    lf.write_bytes(b"H2\n1.0\n")
+    lf_inode = lf.stat().st_ino
+
+    convert_to_unix_line_endings(["crlf", "lf", "missing"], directory=tmp_path)
+
+    assert crlf.read_bytes() == b"H2\n1.0\n"
+    assert crlf.stat().st_mode & 0o777 == 0o640
+    assert lf.stat().st_ino == lf_inode  # not rewritten
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["crlf", "lf"]
+
+
+def test_convert_to_unix_line_endings_keeps_link_target(tmp_path) -> None:
+    target, link = tmp_path / "shared_potcar", tmp_path / "POTCAR"
+    target.write_bytes(b"PAW\r\n")
+    link.symlink_to(target)
+
+    convert_to_unix_line_endings(["POTCAR"], directory=tmp_path)
+
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"PAW\n"
+    assert target.read_bytes() == b"PAW\r\n"
+
+
+def test_convert_to_unix_line_endings_failure_is_logged(tmp_path, monkeypatch, caplog) -> None:
+    poscar = tmp_path / "POSCAR"
+    poscar.write_bytes(b"H2\r\n")
+
+    def deny(*args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "replace", deny)
+    convert_to_unix_line_endings(["POSCAR"], directory=tmp_path)
+
+    assert poscar.read_bytes() == b"H2\r\n"
+    assert "Could not convert line endings" in caplog.text
