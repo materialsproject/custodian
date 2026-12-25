@@ -1901,6 +1901,34 @@ def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> N
     assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == expected
 
 
+@pytest.mark.parametrize(
+    ("tags", "version", "expected"),
+    [
+        ({"ALGO": "Fast", "IBRION": 2, "NSW": 99}, "6.4.2", {"ALGO": "All", "ISEARCH": 1, "NELMDL": 3}),
+        ({"ALGO": "All", "IBRION": 2, "NSW": 99}, "6.4.2", {"NELMDL": 3}),
+        ({"ALGO": "All", "IBRION": 2, "NSW": 99, "NELMDL": 3}, "6.4.2", {"ALGO": "Damped", "TIME": 0.5}),
+        ({"ALGO": "All"}, "6.4.2", {"ALGO": "Damped", "TIME": 0.5}),  # static run
+        ({"ALGO": "All", "IBRION": 2, "NSW": 99}, "5.4.4", {"ALGO": "Damped", "TIME": 0.5}),
+    ],
+)
+def test_unconverged_hybrid_relaxation_nelmdl(tmp_path, monkeypatch, tags, version, expected) -> None:
+    """A hybrid relaxation tries ALGO = All with NELMDL = 3 before Damped (VASP 6 only)."""
+    for name in ("KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    incar = Incar({"LHFCALC": True, "ISMEAR": 0} | tags)
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+        vasp_version=version,
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": expected}}]
+
+
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     """A hybrid already on ALGO = Damped must not be switched back to ALGO = All."""
     _write_vasprun("vasprun.xml.electronic_hybrid_all", tmp_path / "vasprun.xml", "Damped")
