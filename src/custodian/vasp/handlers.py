@@ -27,7 +27,7 @@ from pymatgen.analysis.molecule_structure_comparator import CovalentRadius
 from pymatgen.core.periodic_table import Element
 from pymatgen.core.structure import Structure
 from pymatgen.io.vasp.inputs import Incar, Kpoints, Poscar, VaspInput
-from pymatgen.io.vasp.outputs import Oszicar
+from pymatgen.io.vasp.outputs import Oszicar, Outcar
 from pymatgen.io.vasp.sets import MPScanRelaxSet
 from pymatgen.transformations.standard_transformations import SupercellTransformation
 
@@ -1087,9 +1087,24 @@ class VaspErrorHandler(ErrorHandler):
         return nbands
 
 
+def _has_partial_occupancies(outcar: Outcar) -> bool:
+    """Whether the OUTCAR lists any partially occupied band, i.e. the system is treated as a metal."""
+    tables = outcar.read_table_pattern(
+        header_pattern=r"band No\.\s+band energies\s+occupation",
+        row_pattern=r"\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)",
+        footer_pattern=r"",
+        last_one_only=False,
+    )
+    # Filled bands are printed as 2 without spin polarization and as 1 otherwise.
+    full = 1 if outcar.spin or outcar.noncollinear else 2
+    return any(0.01 < float(row[0]) / full < 0.99 for table in tables for row in table)
+
+
 class LrfCommutatorHandler(ErrorHandler):
     """
     Corrects LRF_COMMUTATOR errors by setting LPEAD=True if not already set.
+    LPEAD is not supported for metals (https://vasp.at/wiki/LPEAD), so nothing
+    is changed if the OUTCAR shows partially occupied bands.
     Note that switching LPEAD=T can slightly change results versus the
     default due to numerical evaluation of derivatives.
     """
@@ -1129,12 +1144,16 @@ class LrfCommutatorHandler(ErrorHandler):
         actions = []
         vi = VaspInput.from_directory(directory)
 
-        if (
-            "lrf_comm" in self.errors
-            and load_outcar(zpath(os.path.join(directory, "OUTCAR"))).is_stopped is False
-            and not vi["INCAR"].get("LPEAD")
-        ):
-            actions.append({"dict": "INCAR", "action": {"_set": {"LPEAD": True}}})
+        outcar = load_outcar(zpath(os.path.join(directory, "OUTCAR")))
+        if "lrf_comm" in self.errors and outcar.is_stopped is False and not vi["INCAR"].get("LPEAD"):
+            if _has_partial_occupancies(outcar):
+                warnings.warn(
+                    "LRF_COMMUTATOR error in a system with partial occupancies. LPEAD = .TRUE. is not "
+                    "supported for metals (https://vasp.at/wiki/LPEAD), so it was not set.",
+                    UserWarning,
+                )
+            else:
+                actions.append({"dict": "INCAR", "action": {"_set": {"LPEAD": True}}})
 
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": list(self.errors), "actions": actions}
