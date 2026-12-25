@@ -184,22 +184,6 @@ def _get_algo(incar: Incar) -> str:
     return _ALGO_BY_FIRST_LETTER.get(algo[0], algo)
 
 
-def _dftu_time_step(incar: dict) -> dict[str, float]:
-    """TIME = 0.05 for a spin-polarized DFT+U run that does not converge with ALGO = All.
-
-    VASP calls this small step crucial (https://vasp.at/wiki/Troubleshooting_electronic_convergence).
-
-    Args:
-        incar: INCAR of the run.
-
-    Returns:
-        dict[str, float]: The new TIME, or nothing for other runs or if TIME is already that small.
-    """
-    if incar.get("ISPIN", 1) == 2 and incar.get("LDAU") and incar.get("TIME", 0.4) > 0.05:
-        return {"TIME": 0.05}
-    return {}
-
-
 def _fallback_algo(incar: Incar) -> str:
     """Return a stable ALGO to fall back to.
 
@@ -1571,8 +1555,6 @@ class UnconvergedErrorHandler(ErrorHandler):
                     # NB: default for ISMEAR is 1. To avoid algo_tet errors, only set
                     # ALGO = ALL if ISMEAR >= 0
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
-                elif algo == "all" and (time_step := _dftu_time_step(v.incar)):
-                    actions.append({"dict": "INCAR", "action": {"_set": time_step}})
                 else:
                     # Try linear mixing (https://vasp.at/wiki/AMIX_MAG) as last resort. No NELMDL:
                     # its default is 0 when a WAVECAR is read (https://vasp.at/wiki/NELMDL).
@@ -2058,8 +2040,6 @@ class NonConvergingErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
             elif algo == "normal" and incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(incar):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
-            elif algo == "all" and (time_step := _dftu_time_step(incar)):
-                actions.append({"dict": "INCAR", "action": {"_set": time_step}})
             elif (
                 algo == "all" or (algo == "normal" and (incar.get("ISMEAR", 1) < 0 or _is_potential_only(incar)))
             ) and not _uses_linear_mixing(incar):
