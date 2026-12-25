@@ -1514,7 +1514,7 @@ class UnconvergedErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"AMIN": 0.01}}})
 
             if (
-                v.incar.get("ISMEAR", -1) >= 0
+                v.incar.get("ISMEAR", 1) >= 0
                 and v.incar.get("METAGGA", "--") != "--"
                 and algo != "all"
                 and not 50 <= v.incar.get("IALGO", 38) <= 59
@@ -2346,7 +2346,9 @@ class PositiveEnergyErrorHandler(ErrorHandler):
             VaspModder(vi=vi, directory=directory).apply_actions(actions)
             return {"errors": ["Positive energy"], "actions": actions}
         # decrease POTIM if ALGO is 'normal' and IBRION != -1 (i.e. it's not a static calculation)
-        if algo == "normal" and vi["INCAR"].get("IBRION", 1) > -1:
+        # IBRION defaults to -1 for NSW = -1 or 0, and to 0 otherwise (https://vasp.at/wiki/IBRION).
+        ibrion = vi["INCAR"].get("IBRION", -1 if vi["INCAR"].get("NSW", 0) in (-1, 0) else 0)
+        if algo == "normal" and ibrion > -1:
             potim = round(vi["INCAR"].get("POTIM", 0.5) / 2.0, 2)
             actions = [{"dict": "INCAR", "action": {"_set": {"POTIM": potim}}}]
             VaspModder(vi=vi, directory=directory).apply_actions(actions)

@@ -1861,6 +1861,23 @@ def test_unconverged_metagga_already_all(tmp_path) -> None:
     assert all(a["action"]["_set"].get("ALGO") != "All" for a in dct["actions"])
 
 
+def test_unconverged_metagga_unset_ismear(tmp_path, monkeypatch) -> None:
+    """ISMEAR defaults to 1, so a meta-GGA run that leaves it unset goes straight to ALGO = All."""
+    for name in ("KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    incar = Incar({"METAGGA": "R2SCAN", "ALGO": "Fast"})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}}]
+
+
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     """A hybrid already on ALGO = Damped must not be switched back to ALGO = All."""
     _write_vasprun("vasprun.xml.electronic_hybrid_all", tmp_path / "vasprun.xml", "Damped")
@@ -2844,6 +2861,8 @@ def test_stopped_run_handler_archives_directory(tmp_path, monkeypatch) -> None:
     [
         ({"ALGO": "Normal", "IBRION": 2, "POTIM": 0.5}, [{"dict": "INCAR", "action": {"_set": {"POTIM": 0.25}}}]),
         ({"ALGO": "Normal", "IBRION": -1}, None),
+        ({"ALGO": "Normal"}, None),  # static run: IBRION defaults to -1
+        ({"ALGO": "Normal", "NSW": 50}, [{"dict": "INCAR", "action": {"_set": {"POTIM": 0.25}}}]),
     ],
 )
 def test_positive_energy_on_normal(tmp_path, incar, expected) -> None:
