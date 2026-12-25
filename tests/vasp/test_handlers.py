@@ -17,7 +17,7 @@ from monty.io import zopen
 from monty.os.path import zpath
 from pymatgen.analysis.molecule_structure_comparator import CovalentRadius
 from pymatgen.core import DummySpecies, Element, Lattice
-from pymatgen.io.vasp.inputs import Incar, Kpoints, Poscar, Structure, VaspInput
+from pymatgen.io.vasp.inputs import Incar, Kpoints, Structure, VaspInput
 from pymatgen.symmetry.bandstructure import HighSymmKpath
 from pymatgen.util.testing import MatSciTest
 
@@ -1879,24 +1879,17 @@ def test_unconverged_metagga_unset_ismear(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("tags", "free_atoms", "expected"),
+    ("tags", "expected"),
     [
-        ({"IBRION": 2}, None, 1),  # 8 atoms and the cell: 27 degrees of freedom
-        ({"IBRION": 2, "ISIF": 2}, None, 1),  # 21
-        ({"IBRION": 1, "ISIF": 7}, None, 2),  # volume only: 1
-        ({"IBRION": 1, "ISIF": 2}, 1, 2),  # one free atom: 3
-        ({"IBRION": 44}, None, 44),  # not a relaxation
-        ({"IBRION": 3, "IOPT": 7, "POTIM": 0}, None, 3),  # VTST optimizer
+        ({"IBRION": 2}, 1),
+        ({"IBRION": 44}, 44),  # improved dimer search
+        ({"IBRION": 3, "IOPT": 7, "POTIM": 0}, 3),  # VTST optimizer
     ],
 )
-def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, free_atoms, expected) -> None:
-    """RMM-DIIS continues a relaxation with many degrees of freedom, conjugate gradient one with few."""
+def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> None:
+    """An unconverged relaxation restarts with IBRION = 1, unless another method is doing the work."""
     for name in ("INCAR", "KPOINTS", "POSCAR", "POTCAR"):
         shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
-    if free_atoms:
-        structure = Structure.from_file(tmp_path / "POSCAR")
-        flags = [[i < free_atoms] * 3 for i in range(len(structure))]
-        Poscar(structure, selective_dynamics=flags).write_file(tmp_path / "POSCAR")
     shutil.copy(tmp_path / "POSCAR", tmp_path / "CONTCAR")
     incar = Incar.from_file(tmp_path / "INCAR")
     incar.update(tags | {"NSW": 2})
