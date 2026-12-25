@@ -240,6 +240,30 @@ def _uses_linear_mixing(incar: dict) -> bool:
     return incar.get("ISPIN", 1) != 2 or incar.get("BMIX_MAG", 1.0) <= _LINEAR_BMIX
 
 
+def _restart_from_charge_density(incar: dict, directory: str) -> dict[str, int]:
+    """ICHARG = 1 if a self-consistent run can restart from the charge density on disk.
+
+    VASP recommends ICHARG = 1 for restarts with small changes to the input
+    (https://vasp.at/wiki/ICHARG). Meta-GGAs also need the TAUCAR, since restarting them from the
+    CHGCAR alone can lead to EDWAV errors (https://vasp.at/forum/viewtopic.php?p=33191).
+
+    Args:
+        incar: INCAR of the run.
+        directory: Run directory.
+
+    Returns:
+        dict[str, int]: {"ICHARG": 1}, or nothing if the files are missing or empty, or if ICHARG is
+            neither 0 nor 2 (e.g. a non-self-consistent run).
+    """
+    restart_files = ["CHGCAR"]
+    if str(incar.get("METAGGA", "None")).lower() != "none":
+        restart_files.append("TAUCAR")
+    paths = [os.path.join(directory, file) for file in restart_files]
+    if incar.get("ICHARG", 0) in {0, 2} and all(os.path.isfile(path) and os.path.getsize(path) > 0 for path in paths):
+        return {"ICHARG": 1}
+    return {}
+
+
 def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
     """Return corrections for a non-orthogonal EDWAV gradient.
 
@@ -751,16 +775,8 @@ class VaspErrorHandler(ErrorHandler):
 
         if "coef" in self.errors:
             actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
-            # Meta-GGAs also need the TAUCAR, since restarting them from the CHGCAR alone can lead to
-            # EDWAV errors (https://vasp.at/forum/viewtopic.php?p=33191).
-            restart_files = ["CHGCAR"]
-            if str(vi["INCAR"].get("METAGGA", "None")).lower() != "none":
-                restart_files.append("TAUCAR")
-            restart_paths = [os.path.join(directory, file) for file in restart_files]
-            if vi["INCAR"].get("ICHARG", 0) in {0, 2} and all(
-                os.path.isfile(path) and os.path.getsize(path) > 0 for path in restart_paths
-            ):
-                actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
+            if restart := _restart_from_charge_density(vi["INCAR"], directory):
+                actions.append({"dict": "INCAR", "action": {"_set": restart}})
 
         if "brions" in self.errors:
             # Copy CONTCAR to POSCAR so we do not lose our progress.
@@ -2040,10 +2056,11 @@ class NonConvergingErrorHandler(ErrorHandler):
                 # Try linear mixing (https://vasp.at/wiki/AMIX_MAG). Increasing BMIX should only be
                 # based on the dielectric eigenvalues in the OUTCAR (https://vasp.at/wiki/BMIX), so
                 # there is no further mixing step.
-                new_settings = {"ALGO": "Normal", **_linear_mixing(incar)}
-                # ICHARG >= 10 is a non-self-consistent run; restarting from atomic densities would make it SCF.
-                if incar.get("ICHARG", 0) < 10:
-                    new_settings["ICHARG"] = 2
+                new_settings = {
+                    "ALGO": "Normal",
+                    **_linear_mixing(incar),
+                    **_restart_from_charge_density(incar, directory),
+                }
                 actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
         if actions:
