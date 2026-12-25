@@ -734,8 +734,10 @@ class VaspErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ISYM": 0}}})
 
         if "triple_product" in self.errors:
+            # Invert the lattice vectors instead of swapping two of them. Each vector keeps its place, so the
+            # k-point mesh, selective dynamics flags and IDIPOL still refer to the same direction.
             s = vi["POSCAR"].structure
-            trans = SupercellTransformation(((1, 0, 0), (0, 0, 1), (0, 1, 0)))
+            trans = SupercellTransformation(((-1, 0, 0), (0, -1, 0), (0, 0, -1)))
             new_s = trans.apply_transformation(s)
             actions.append(
                 {
@@ -744,6 +746,15 @@ class VaspErrorHandler(ErrorHandler):
                     "transformation": trans.as_dict(),
                 }
             )
+            # DIPOL is given in direct coordinates (https://vasp.at/wiki/DIPOL), and EFIELD points along a
+            # lattice vector, so both change sign with the basis.
+            flipped = {}
+            if "DIPOL" in vi["INCAR"]:
+                flipped["DIPOL"] = [(-x) % 1 for x in vi["INCAR"]["DIPOL"]]
+            if "EFIELD" in vi["INCAR"]:
+                flipped["EFIELD"] = -vi["INCAR"]["EFIELD"]
+            if flipped:
+                actions.append({"dict": "INCAR", "action": {"_set": flipped}})
 
         if "pricel" in self.errors and vi["INCAR"].get("SYMPREC", 1e-5) > 1e-8:
             settings = {"SYMPREC": 1e-8}
