@@ -497,7 +497,9 @@ class VaspErrorHandler(ErrorHandler):
 
             new_kpoints = {}
             # 1. Re-center grid at Gamma if possible.
-            if (uses_kspacing := ("KSPACING" in vi["INCAR"])) and (not vi["INCAR"].get("KGAMMA", True)):
+            # VASP only uses KSPACING if there is no KPOINTS file (https://vasp.at/wiki/KPOINTS).
+            uses_kspacing = "KSPACING" in vi["INCAR"] and vi["KPOINTS"] is None
+            if uses_kspacing and not vi["INCAR"].get("KGAMMA", True):
                 new_kpoints = {"KGAMMA": True}
 
             elif (uses_auto_kpoints := (vi["KPOINTS"] is not None and vi["KPOINTS"].num_kpts == 0)) and str(
@@ -609,6 +611,7 @@ class VaspErrorHandler(ErrorHandler):
 
             elif (
                 self.error_count["brmix"] in {1, 2, 3}
+                and vi["KPOINTS"] is None
                 and vi["INCAR"].get("KSPACING")
                 and not vi["INCAR"].get("KGAMMA", True)
             ):
@@ -1437,7 +1440,7 @@ class MeshSymmetryErrorHandler(ErrorHandler):
 
         vi = VaspInput.from_directory(directory)
         # disregard this error if KSPACING is set and no KPOINTS file is generated
-        if vi["INCAR"].get("KSPACING", False):
+        if vi["INCAR"].get("KSPACING", False) and vi["KPOINTS"] is None:
             return False
 
         # According to VASP admins, you can disregard this error
@@ -1669,7 +1672,12 @@ class KspacingMetalHandler(ErrorHandler):
             v = load_vasprun(os.path.join(directory, self.output_filename))
             # check whether bandgap is zero and KSPACING is too large
             # using 0 as fallback value for KSPACING so that this handler does not trigger if KSPACING is not set
-            if v.eigenvalue_band_properties[0] == 0 and v.incar.get("KSPACING", 0) > 0.22:
+            # A KPOINTS file takes precedence over KSPACING (https://vasp.at/wiki/KPOINTS).
+            if (
+                v.eigenvalue_band_properties[0] == 0
+                and v.incar.get("KSPACING", 0) > 0.22
+                and not os.path.isfile(zpath(os.path.join(directory, "KPOINTS")))
+            ):
                 return True
         except Exception:
             pass
