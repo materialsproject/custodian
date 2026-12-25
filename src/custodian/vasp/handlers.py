@@ -195,6 +195,15 @@ def _fallback_algo(incar: Incar) -> str:
     return "Normal"
 
 
+def _prefers_all(incar: dict) -> bool:
+    """Whether VASP recommends ALGO = All over density mixing for this system.
+
+    That is the case for magnetic, DFT+U, meta-GGA and hybrid runs (https://vasp.at/wiki/ALGO).
+    """
+    metagga = str(incar.get("METAGGA", "None")).lower() not in {"none", "--", "mbj", "lmbj"}
+    return bool(incar.get("ISPIN", 1) == 2 or incar.get("LDAU", False) or incar.get("LHFCALC", False) or metagga)
+
+
 # BMIX ~ 0 gives linear mixing; 0 itself crashes some VASP versions (https://vasp.at/wiki/AMIX_MAG).
 _LINEAR_BMIX = 0.0001
 
@@ -827,7 +836,12 @@ class VaspErrorHandler(ErrorHandler):
             actions.append({"dict": "INCAR", "action": {"_set": {"NBANDS": new_nbands}}})
 
         if self.errors & {"pssyevx", "pdsyevx"} and _get_algo(vi["INCAR"]) != "normal":
-            actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
+            keep_algo = _get_algo(vi["INCAR"]) in {"all", "damped"} and _prefers_all(vi["INCAR"])
+            if keep_algo and vi["INCAR"].get("LSCALAPACK", True) is not False:
+                # The failing routine is ScaLAPACK's, so drop ScaLAPACK before changing ALGO.
+                actions.append({"dict": "INCAR", "action": {"_set": {"LSCALAPACK": False}}})
+            else:
+                actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
 
         if "eddrmm" in self.errors:
             # RMM algorithm is not stable for this calculation
@@ -2297,7 +2311,12 @@ class PositiveEnergyErrorHandler(ErrorHandler):
         algo = _get_algo(vi["INCAR"])
         if algo != "normal":
             backup(VASP_BACKUP_FILES | {self.output_filename}, directory=directory)
-            actions = [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
+            time_step = vi["INCAR"].get("TIME", 0.4)
+            if algo in {"all", "damped"} and _prefers_all(vi["INCAR"]) and time_step > 0.1:
+                # Keep the recommended algorithm and take smaller steps (https://vasp.at/wiki/TIME).
+                actions = [{"dict": "INCAR", "action": {"_set": {"TIME": round(time_step / 2, 3)}}}]
+            else:
+                actions = [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
             VaspModder(vi=vi, directory=directory).apply_actions(actions)
             return {"errors": ["Positive energy"], "actions": actions}
         # decrease POTIM if ALGO is 'normal' and IBRION != -1 (i.e. it's not a static calculation)
