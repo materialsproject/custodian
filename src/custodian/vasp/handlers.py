@@ -1562,9 +1562,13 @@ class UnconvergedErrorHandler(ErrorHandler):
                         actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
         elif not v.converged_ionic:
-            # Just continue optimizing and let other handlers fix ionic
-            # optimizer parameters
-            actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": 1}}})
+            # Just continue optimizing with RMM-DIIS, which is efficient close to a minimum
+            # (https://vasp.at/wiki/Structure_optimization), and let other handlers fix ionic optimizer
+            # parameters. An improved dimer search (IBRION = 44) is not turned into a minimization, and a
+            # VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
+            vi = VaspInput.from_directory(directory)
+            if vi["INCAR"].get("IBRION") != 44 and not vi["INCAR"].get("IOPT"):
+                actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": 1}}})
             if is_valid_poscar("CONTCAR", directory):
                 actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
 

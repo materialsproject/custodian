@@ -1878,6 +1878,29 @@ def test_unconverged_metagga_unset_ismear(tmp_path, monkeypatch) -> None:
     assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}}]
 
 
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ({"IBRION": 2}, 1),
+        ({"IBRION": 44}, 44),  # improved dimer search
+        ({"IBRION": 3, "IOPT": 7, "POTIM": 0}, 3),  # VTST optimizer
+    ],
+)
+def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> None:
+    """An unconverged relaxation restarts with IBRION = 1, unless another method is doing the work."""
+    for name in ("INCAR", "KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    shutil.copy(tmp_path / "POSCAR", tmp_path / "CONTCAR")
+    incar = Incar.from_file(tmp_path / "INCAR")
+    incar.update(tags | {"NSW": 2})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(incar=incar, converged=False, converged_electronic=True, converged_ionic=False)
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert {"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}} in dct["actions"]
+    assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == expected
+
+
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     """A hybrid already on ALGO = Damped must not be switched back to ALGO = All."""
     _write_vasprun("vasprun.xml.electronic_hybrid_all", tmp_path / "vasprun.xml", "Damped")
