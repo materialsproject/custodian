@@ -1842,15 +1842,13 @@ class FrozenJobErrorHandler(ErrorHandler):
         actions = []
         if _get_algo(vi["INCAR"]) == "fast":
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
+        poscar = os.path.join(directory, "POSCAR")
+        contcar = os.path.join(directory, "CONTCAR")
         if (
             vi["INCAR"].get("NSW", 0) > 0
             and vi["INCAR"].get("IBRION", 0) not in {5, 6, 7, 8}
             and is_valid_poscar("CONTCAR", directory)
-            and not filecmp.cmp(
-                os.path.join(directory, "POSCAR"),
-                os.path.join(directory, "CONTCAR"),
-                shallow=False,
-            )
+            and not (os.path.isfile(poscar) and filecmp.cmp(poscar, contcar, shallow=False))
         ):
             # Restart from the last geometry to keep ionic progress.
             actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
