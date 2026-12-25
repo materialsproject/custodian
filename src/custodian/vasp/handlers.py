@@ -290,6 +290,26 @@ def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter,
     return []
 
 
+def _invert_kpoints(kpoints: Kpoints) -> dict:
+    """Get the KPOINTS settings that keep the same k-points after the lattice vectors are inverted.
+
+    Args:
+        kpoints (Kpoints): The KPOINTS written for the lattice before inversion.
+
+    Returns:
+        dict: Settings to apply to the KPOINTS. Empty if the file is still valid as it is, which is
+            the case for Cartesian coordinates and for unshifted or half-shifted regular meshes.
+    """
+    modes = Kpoints.supported_modes
+    # Explicit points, line-mode end points and generating vectors given in reciprocal coordinates
+    if kpoints.style == modes.Reciprocal or (kpoints.style == modes.Line_mode and kpoints.coord_type == "Reciprocal"):
+        return {"kpoints": [[0 - x for x in kpt] for kpt in kpoints.kpts]}
+    # A regular mesh shifted by anything other than 0 or 1/2 is not inversion symmetric
+    if kpoints.style in {modes.Gamma, modes.Monkhorst} and any(2 * x % 1 for x in kpoints.kpts_shift):
+        return {"usershift": [0 - x for x in kpoints.kpts_shift]}
+    return {}
+
+
 class VaspErrorHandler(ErrorHandler):
     """
     Master VaspErrorHandler class that handles a number of common errors
@@ -734,8 +754,10 @@ class VaspErrorHandler(ErrorHandler):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ISYM": 0}}})
 
         if "triple_product" in self.errors:
+            # Invert the lattice vectors instead of swapping two of them. Each vector keeps its place, so the
+            # k-point subdivisions, selective dynamics flags and IDIPOL still refer to the same direction.
             s = vi["POSCAR"].structure
-            trans = SupercellTransformation(((1, 0, 0), (0, 0, 1), (0, 1, 0)))
+            trans = SupercellTransformation(((-1, 0, 0), (0, -1, 0), (0, 0, -1)))
             new_s = trans.apply_transformation(s)
             actions.append(
                 {
@@ -744,6 +766,18 @@ class VaspErrorHandler(ErrorHandler):
                     "transformation": trans.as_dict(),
                 }
             )
+            # DIPOL is given in direct coordinates (https://vasp.at/wiki/DIPOL), and EFIELD points along a
+            # lattice vector, so both change sign with the basis.
+            flipped = {}
+            if "DIPOL" in vi["INCAR"]:
+                flipped["DIPOL"] = [(-x) % 1 for x in vi["INCAR"]["DIPOL"]]
+            if "EFIELD" in vi["INCAR"]:
+                flipped["EFIELD"] = -vi["INCAR"]["EFIELD"]
+            if flipped:
+                actions.append({"dict": "INCAR", "action": {"_set": flipped}})
+            # The reciprocal lattice vectors change sign too
+            if vi["KPOINTS"] is not None and (settings := _invert_kpoints(vi["KPOINTS"])):
+                actions.append({"dict": "KPOINTS", "action": {"_set": settings}})
 
         if "pricel" in self.errors and vi["INCAR"].get("SYMPREC", 1e-5) > 1e-8:
             settings = {"SYMPREC": 1e-8}
