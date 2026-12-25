@@ -819,7 +819,10 @@ class VaspErrorHandler(ErrorHandler):
             # IBRION = 1. FIRE requires accurate forces but is unlikely to run into the zbrent issue.
             # Since accurate forces are required for FIRE, we also need EDIFF to be tight and NELMIN
             # to be set, e.g. to 8. This was already done above.
-            if self.vtst_fixes:
+            if vi["INCAR"].get("IBRION") in {40, 44}:
+                # IRC and improved dimer runs are not minimizations, so their IBRION is kept.
+                pass
+            elif self.vtst_fixes:
                 if vi["INCAR"].get("IOPT", 0) != 7:
                     actions.append({"dict": "INCAR", "action": {"_set": {"IOPT": 7, "IBRION": 3, "POTIM": 0}}})
             else:
@@ -1566,12 +1569,16 @@ class UnconvergedErrorHandler(ErrorHandler):
         elif not v.converged_ionic:
             # Just continue optimizing with RMM-DIIS, which is efficient close to a minimum
             # (https://vasp.at/wiki/Structure_optimization), and let other handlers fix ionic optimizer
-            # parameters. An improved dimer search (IBRION = 44) is not turned into a minimization, and a
-            # VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
+            # parameters. MD (IBRION = 0), IRC (40) and improved dimer (44) runs are not turned into a
+            # minimization, and a VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
             vi = VaspInput.from_directory(directory)
-            if vi["INCAR"].get("IBRION") != 44 and not vi["INCAR"].get("IOPT"):
+            # IBRION defaults to -1 for NSW = -1 or 0, and to 0 otherwise (https://vasp.at/wiki/IBRION).
+            ibrion = vi["INCAR"].get("IBRION", -1 if vi["INCAR"].get("NSW", 0) in (-1, 0) else 0)
+            if ibrion not in {0, 40, 44} and not vi["INCAR"].get("IOPT"):
                 actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": 1}}})
-            if is_valid_poscar("CONTCAR", directory):
+            # An IRC run has to start at the transition state (https://vasp.at/wiki/IRC_calculations),
+            # so it is not continued from a point further along the path.
+            if ibrion != 40 and is_valid_poscar("CONTCAR", directory):
                 actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
 
         if actions:
