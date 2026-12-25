@@ -398,7 +398,7 @@ class VaspErrorHandlerTest(MatSciTest):
         assert handler.check() is True
         assert "grad_not_orth" in handler.correct()["errors"]
         incar = Incar.from_file("INCAR")
-        assert incar["ALGO"] == "Fast"
+        assert incar["ALGO"] == "Normal"
 
         shutil.copy("INCAR.hybrid_normal", "INCAR")
         handler = VaspErrorHandler("vasp.gradient_not_orthogonal")
@@ -1382,13 +1382,12 @@ def test_stderr_gradient_not_orthogonal(tmp_path, algo, functional) -> None:
     stderr = tmp_path / "std_err.txt"
     stderr.write_text(GRAD_NOT_ORTH)
     handler = StdErrHandler()
-    fallback_algo = "Normal" if functional or algo == "Normal" else "Fast"
     expected = [
         [{"dict": "INCAR", "action": {"_set": {"NBANDS": 44}}}],
         [],
     ]
     if algo != "Normal":
-        expected.insert(0, [{"dict": "INCAR", "action": {"_set": {"ALGO": fallback_algo}}}])
+        expected.insert(0, [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}])
     for actions in expected:
         assert handler.check(directory=tmp_path)
         with pytest.warns(UserWarning, match="TAUCAR"):
@@ -1396,7 +1395,7 @@ def test_stderr_gradient_not_orthogonal(tmp_path, algo, functional) -> None:
         assert result["errors"] == ["grad_not_orth"]
         assert result["actions"] == actions
     incar = Incar.from_file(tmp_path / "INCAR")
-    assert (incar["NBANDS"], incar["ALGO"]) == (44, fallback_algo)
+    assert (incar["NBANDS"], incar["ALGO"]) == (44, "Normal")
     with tarfile.open(tmp_path / "error.1.tar.gz") as backup:
         assert "error.1/std_err.txt" in backup.getnames()
 
@@ -1431,14 +1430,14 @@ def test_gradient_not_orthogonal_without_nbands(tmp_path) -> None:
     assert handler.check(directory=tmp_path)
     with pytest.warns(UserWarning, match="Intel-compiled VASP on AMD"):
         result = handler.correct(directory=tmp_path)
-    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}}]
+    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
     assert handler.error_count["grad_not_orth"] == 1
 
     Incar({"ALGO": "All"}).write_file(tmp_path / "INCAR")
     assert handler.check(directory=tmp_path)
     with pytest.warns(UserWarning, match="TAUCAR"):
         result = handler.correct(directory=tmp_path)
-    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}}]
+    assert result["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
 
     Incar({"ALGO": "All"}).write_file(tmp_path / "INCAR")
     assert handler.check(directory=tmp_path)
