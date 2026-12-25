@@ -69,227 +69,6 @@ MIN_COVALENT_DISTANCE_RATIO = 0.7
 MAX_CLOSE_CONTACT_STRAIN = 0.1
 
 
-def _get_covalent_radius(element: Element) -> float | None:
-    """Covalent radius in Angstrom, falling back to the atomic radius if unavailable."""
-    radius = CovalentRadius.radius.get(element.symbol)
-    if radius is None and element.atomic_radius is not None:
-        radius = float(element.atomic_radius)
-    return radius
-
-
-def _min_covalent_distance_ratio(structure: Structure) -> float | None:
-    """Minimum d_ij / (r_cov_i + r_cov_j) over all site pairs, including periodic images.
-
-    Args:
-        structure: Structure to check.
-
-    Returns:
-        The minimum ratio, or None if no pair lies within MIN_COVALENT_DISTANCE_RATIO
-        of contact (or no radii are known).
-    """
-    radii = []
-    for site in structure:
-        try:
-            radii.append(_get_covalent_radius(Element(site.specie.symbol)))
-        except ValueError:  # e.g., DummySpecies
-            radii.append(None)
-    known = [r for r in radii if r is not None]
-    if not known:
-        return None
-    # Only pairs closer than threshold * (r_i + r_j) matter, so this cutoff suffices.
-    cutoff = MIN_COVALENT_DISTANCE_RATIO * 2 * max(known)
-    min_ratio = None
-    for i, neighbors in enumerate(structure.get_all_neighbors(cutoff)):
-        if radii[i] is None:
-            continue
-        for nn in neighbors:
-            r_j = radii[nn.index]
-            if r_j is None:
-                continue
-            ratio = nn.nn_distance / (radii[i] + r_j)
-            if min_ratio is None or ratio < min_ratio:
-                min_ratio = ratio
-    return min_ratio
-
-
-# See https://www.vasp.at/wiki/index.php/ALGO. Except for the spelled-out values, only the first letter
-# of an electronic-minimisation ALGO matters, so e.g. "F" == "Fast". Conjugate and All are synonymous.
-_ALGO_SPELLED_OUT = {"exact", "eigenval", "none", "nothing"}
-_ALGO_BY_FIRST_LETTER = {
-    "n": "normal",
-    "v": "veryfast",
-    "f": "fast",
-    "a": "all",
-    "c": "all",
-    "d": "damped",
-    "s": "subrot",
-}
-# Response-function, GW, BSE and ACFDT/RPA values are full names and must not be read by first letter.
-_ALGO_MANY_BODY = {
-    "chi",
-    "tdhf",
-    "bse",
-    "timeev",
-    "acfdt",
-    "rpa",
-    "acfdtr",
-    "rpar",
-    "crpa",
-    "evgw0",
-    "evgw",
-    "qpgw0",
-    "qpgw",
-    "gw0r",
-    "gwr",
-    "g0w0r",
-    "evgw0r",
-    "gw0",
-    "gw",
-    "scgw0",
-    "scgw",
-}
-# vasp.6 variants selecting the vasp.5 Fast/VeryFast algorithms.
-_ALGO_OLD = {"old fast": "fast", "of": "fast", "old veryfast": "veryfast", "ov": "veryfast"}
-# See https://www.vasp.at/wiki/index.php/ALGO and https://www.vasp.at/wiki/index.php/IALGO.
-_IALGO_TO_ALGO = {
-    38: "normal",
-    48: "veryfast",
-    68: "fast",
-    58: "all",
-    53: "damped",
-    90: "exact",
-    4: "subrot",
-    3: "eigenval",
-    2: "none",
-}
-
-
-def _get_algo(incar: Incar) -> str:
-    """Return the canonical lowercase ALGO of an INCAR.
-
-    Electronic-minimisation values are resolved by their first letter as VASP does ("F" -> "fast",
-    "Conjugate" -> "all"). Exact, Eigenval, None and Nothing are passed through as spelled-out names, as are
-    many-body and unrecognised values. If ALGO is absent, a common IALGO is mapped to its ALGO equivalent.
-    Otherwise the VASP default "normal" is returned.
-    """
-    if (algo := incar.get("ALGO")) is None:
-        return _IALGO_TO_ALGO.get(incar.get("IALGO"), "normal")
-    algo = " ".join(str(algo).lower().split())
-    if not algo:
-        return "normal"
-    if algo in _ALGO_SPELLED_OUT or algo in _ALGO_MANY_BODY:
-        return algo
-    if algo in _ALGO_OLD:
-        return _ALGO_OLD[algo]
-    return _ALGO_BY_FIRST_LETTER.get(algo[0], algo)
-
-
-def _fallback_algo(incar: Incar) -> str:
-    """Return a stable ALGO to fall back to.
-
-    ALGO = Fast is not properly supported for hybrids (https://www.vasp.at/wiki/index.php/LHFCALC).
-    Meta-GGAs are conservatively kept on ALGO = Normal as well.
-    """
-    if str(incar.get("METAGGA", "None")).lower() == "none" and not incar.get("LHFCALC", False):
-        return "Fast"
-    return "Normal"
-
-
-def _is_potential_only(incar: dict) -> bool:
-    """Whether the functional is only a potential (e.g. MBJ), which rules out ALGO = All and Damped.
-
-    The direct optimizers need an energy functional (https://vasp.at/wiki/ALGO).
-    """
-    return str(incar.get("METAGGA", "None")).upper() in {"MBJ", "LMBJ"} or incar.get("LSFBXC") is True
-
-
-# BMIX ~ 0 gives linear mixing; 0 itself crashes some VASP versions (https://vasp.at/wiki/AMIX_MAG).
-_LINEAR_BMIX = 0.0001
-
-
-def _linear_mixing(incar: dict, halve: bool = True) -> dict[str, float]:
-    """Return the VASP wiki linear-mixing recipe (https://vasp.at/wiki/AMIX_MAG).
-
-    AMIX = 0.2, BMIX = 0.0001 and, for ISPIN = 2, AMIX_MAG = 0.8, BMIX_MAG = 0.0001.
-
-    Args:
-        incar: INCAR parameters of the failed run.
-        halve: If True, a mixing amplitude already at or below the recipe value is
-            halved (the VASP forum advice is to mix more slowly). If False, it is kept.
-
-    Returns:
-        dict: INCAR settings to apply.
-    """
-
-    def amplitude(key: str, target: float, default: float) -> float:
-        current = incar.get(key, default)
-        if current > target:
-            return target
-        return current / 2 if halve else current
-
-    settings = {"AMIX": amplitude("AMIX", 0.2, 0.4), "BMIX": _LINEAR_BMIX}
-    if incar.get("ISPIN", 1) == 2:
-        settings |= {"AMIX_MAG": amplitude("AMIX_MAG", 0.8, 1.6), "BMIX_MAG": _LINEAR_BMIX}
-    return settings
-
-
-def _uses_linear_mixing(incar: dict) -> bool:
-    """Whether the run already uses linear mixing (BMIX, and BMIX_MAG for ISPIN = 2, ~ 0)."""
-    if incar.get("BMIX", 1.0) > _LINEAR_BMIX:
-        return False
-    return incar.get("ISPIN", 1) != 2 or incar.get("BMIX_MAG", 1.0) <= _LINEAR_BMIX
-
-
-def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
-    """Return corrections for a non-orthogonal EDWAV gradient.
-
-    Without a simultaneous algo_tet, the ladder is: ALGO = Normal if ALGO = All/Damped,
-    then a one-off 10% increase in NBANDS, then unrecoverable. At most two corrections are made.
-
-    Args:
-        incar (Incar): Current INCAR.
-        errors (set[str]): All errors detected in this check.
-        error_count (Counter): The handler's error counts. The "grad_not_orth" (corrections made
-            without a simultaneous algo_tet) and "grad_not_orth_nbands" (NBANDS increases) counts
-            are updated here.
-        directory (str): Calculation directory, used to read NBANDS from the OUTCAR.
-
-    Returns:
-        list[dict]: Actions to apply.
-    """
-    fallback = []
-    if _get_algo(incar) in {"all", "damped"}:
-        fallback = [{"dict": "INCAR", "action": {"_set": {"ALGO": _fallback_algo(incar)}}}]
-    # Often coincides with algo_tet, in which case changing ALGO resolves both.
-    if "algo_tet" in errors:
-        return fallback
-
-    # Otherwise the error is numerical: the wavefunctions lose orthonormality in the Davidson steps.
-    # VASP staff have traced it to Intel-compiled VASP on AMD CPUs (https://vasp.at/forum/viewtopic.php?p=25241)
-    # and to meta-GGAs restarted from CHGCAR without TAUCAR or too few NBANDS
-    # (https://vasp.at/forum/viewtopic.php?p=33191). Moving off ALGO = All/Damped is the fix that works
-    # in practice, so it is tried first; more bands are tried once ALGO is already Normal/Fast.
-    warnings.warn(
-        "EDWAV error reported by VASP without a simultaneous algo_tet error. This has been traced to "
-        "Intel-compiled VASP on AMD CPUs, where a GNU or AOCC build avoids it, and, for meta-GGAs restarted "
-        "from CHGCAR, to a missing TAUCAR.",
-        UserWarning,
-    )
-    if error_count["grad_not_orth"] >= 2:
-        return []
-    error_count["grad_not_orth"] += 1
-    if fallback:
-        # For this crash with ALGO = All from random orbitals, VASP advises converging with
-        # ALGO = Normal first, not Fast (https://vasp.at/wiki/Known_issues).
-        return [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
-    if error_count["grad_not_orth_nbands"] == 0 and (
-        nbands := incar.get("NBANDS") or VaspErrorHandler._get_nbands_from_outcar(directory)
-    ):
-        error_count["grad_not_orth_nbands"] += 1
-        return [{"dict": "INCAR", "action": {"_set": {"NBANDS": max(int(1.1 * nbands), nbands + 1)}}}]
-    return []
-
-
 class VaspErrorHandler(ErrorHandler):
     """
     Master VaspErrorHandler class that handles a number of common errors
@@ -1100,17 +879,225 @@ class VaspErrorHandler(ErrorHandler):
         return nbands
 
 
-def _has_partial_occupancies(outcar: Outcar) -> bool:
-    """Whether the OUTCAR lists any partially occupied band, i.e. the system is treated as a metal."""
-    tables = outcar.read_table_pattern(
-        header_pattern=r"band No\.\s+band energies\s+occupation",
-        row_pattern=r"\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)",
-        footer_pattern=r"",
-        last_one_only=False,
+def _get_covalent_radius(element: Element) -> float | None:
+    """Covalent radius in Angstrom, falling back to the atomic radius if unavailable."""
+    radius = CovalentRadius.radius.get(element.symbol)
+    if radius is None and element.atomic_radius is not None:
+        radius = float(element.atomic_radius)
+    return radius
+
+
+def _min_covalent_distance_ratio(structure: Structure) -> float | None:
+    """Minimum d_ij / (r_cov_i + r_cov_j) over all site pairs, including periodic images.
+
+    Args:
+        structure: Structure to check.
+
+    Returns:
+        The minimum ratio, or None if no pair lies within MIN_COVALENT_DISTANCE_RATIO
+        of contact (or no radii are known).
+    """
+    radii = []
+    for site in structure:
+        try:
+            radii.append(_get_covalent_radius(Element(site.specie.symbol)))
+        except ValueError:  # e.g., DummySpecies
+            radii.append(None)
+    known = [r for r in radii if r is not None]
+    if not known:
+        return None
+    # Only pairs closer than threshold * (r_i + r_j) matter, so this cutoff suffices.
+    cutoff = MIN_COVALENT_DISTANCE_RATIO * 2 * max(known)
+    min_ratio = None
+    for i, neighbors in enumerate(structure.get_all_neighbors(cutoff)):
+        if radii[i] is None:
+            continue
+        for nn in neighbors:
+            r_j = radii[nn.index]
+            if r_j is None:
+                continue
+            ratio = nn.nn_distance / (radii[i] + r_j)
+            if min_ratio is None or ratio < min_ratio:
+                min_ratio = ratio
+    return min_ratio
+
+
+# See https://www.vasp.at/wiki/index.php/ALGO. Except for the spelled-out values, only the first letter
+# of an electronic-minimisation ALGO matters, so e.g. "F" == "Fast". Conjugate and All are synonymous.
+_ALGO_SPELLED_OUT = {"exact", "eigenval", "none", "nothing"}
+_ALGO_BY_FIRST_LETTER = {
+    "n": "normal",
+    "v": "veryfast",
+    "f": "fast",
+    "a": "all",
+    "c": "all",
+    "d": "damped",
+    "s": "subrot",
+}
+# Response-function, GW, BSE and ACFDT/RPA values are full names and must not be read by first letter.
+_ALGO_MANY_BODY = {
+    "chi",
+    "tdhf",
+    "bse",
+    "timeev",
+    "acfdt",
+    "rpa",
+    "acfdtr",
+    "rpar",
+    "crpa",
+    "evgw0",
+    "evgw",
+    "qpgw0",
+    "qpgw",
+    "gw0r",
+    "gwr",
+    "g0w0r",
+    "evgw0r",
+    "gw0",
+    "gw",
+    "scgw0",
+    "scgw",
+}
+# vasp.6 variants selecting the vasp.5 Fast/VeryFast algorithms.
+_ALGO_OLD = {"old fast": "fast", "of": "fast", "old veryfast": "veryfast", "ov": "veryfast"}
+# See https://www.vasp.at/wiki/index.php/ALGO and https://www.vasp.at/wiki/index.php/IALGO.
+_IALGO_TO_ALGO = {
+    38: "normal",
+    48: "veryfast",
+    68: "fast",
+    58: "all",
+    53: "damped",
+    90: "exact",
+    4: "subrot",
+    3: "eigenval",
+    2: "none",
+}
+
+
+def _get_algo(incar: Incar) -> str:
+    """Return the canonical lowercase ALGO of an INCAR.
+
+    Electronic-minimisation values are resolved by their first letter as VASP does ("F" -> "fast",
+    "Conjugate" -> "all"). Exact, Eigenval, None and Nothing are passed through as spelled-out names, as are
+    many-body and unrecognised values. If ALGO is absent, a common IALGO is mapped to its ALGO equivalent.
+    Otherwise the VASP default "normal" is returned.
+    """
+    if (algo := incar.get("ALGO")) is None:
+        return _IALGO_TO_ALGO.get(incar.get("IALGO"), "normal")
+    algo = " ".join(str(algo).lower().split())
+    if not algo:
+        return "normal"
+    if algo in _ALGO_SPELLED_OUT or algo in _ALGO_MANY_BODY:
+        return algo
+    if algo in _ALGO_OLD:
+        return _ALGO_OLD[algo]
+    return _ALGO_BY_FIRST_LETTER.get(algo[0], algo)
+
+
+def _fallback_algo(incar: Incar) -> str:
+    """Return a stable ALGO to fall back to.
+
+    ALGO = Fast is not properly supported for hybrids (https://www.vasp.at/wiki/index.php/LHFCALC).
+    Meta-GGAs are conservatively kept on ALGO = Normal as well.
+    """
+    if str(incar.get("METAGGA", "None")).lower() == "none" and not incar.get("LHFCALC", False):
+        return "Fast"
+    return "Normal"
+
+
+def _is_potential_only(incar: dict) -> bool:
+    """Whether the functional is only a potential (e.g. MBJ), which rules out ALGO = All and Damped.
+
+    The direct optimizers need an energy functional (https://vasp.at/wiki/ALGO).
+    """
+    return str(incar.get("METAGGA", "None")).upper() in {"MBJ", "LMBJ"} or incar.get("LSFBXC") is True
+
+
+# BMIX ~ 0 gives linear mixing; 0 itself crashes some VASP versions (https://vasp.at/wiki/AMIX_MAG).
+_LINEAR_BMIX = 0.0001
+
+
+def _linear_mixing(incar: dict, halve: bool = True) -> dict[str, float]:
+    """Return the VASP wiki linear-mixing recipe (https://vasp.at/wiki/AMIX_MAG).
+
+    AMIX = 0.2, BMIX = 0.0001 and, for ISPIN = 2, AMIX_MAG = 0.8, BMIX_MAG = 0.0001.
+
+    Args:
+        incar: INCAR parameters of the failed run.
+        halve: If True, a mixing amplitude already at or below the recipe value is
+            halved (the VASP forum advice is to mix more slowly). If False, it is kept.
+
+    Returns:
+        dict: INCAR settings to apply.
+    """
+
+    def amplitude(key: str, target: float, default: float) -> float:
+        current = incar.get(key, default)
+        if current > target:
+            return target
+        return current / 2 if halve else current
+
+    settings = {"AMIX": amplitude("AMIX", 0.2, 0.4), "BMIX": _LINEAR_BMIX}
+    if incar.get("ISPIN", 1) == 2:
+        settings |= {"AMIX_MAG": amplitude("AMIX_MAG", 0.8, 1.6), "BMIX_MAG": _LINEAR_BMIX}
+    return settings
+
+
+def _uses_linear_mixing(incar: dict) -> bool:
+    """Whether the run already uses linear mixing (BMIX, and BMIX_MAG for ISPIN = 2, ~ 0)."""
+    if incar.get("BMIX", 1.0) > _LINEAR_BMIX:
+        return False
+    return incar.get("ISPIN", 1) != 2 or incar.get("BMIX_MAG", 1.0) <= _LINEAR_BMIX
+
+
+def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
+    """Return corrections for a non-orthogonal EDWAV gradient.
+
+    Without a simultaneous algo_tet, the ladder is: ALGO = Normal if ALGO = All/Damped,
+    then a one-off 10% increase in NBANDS, then unrecoverable. At most two corrections are made.
+
+    Args:
+        incar (Incar): Current INCAR.
+        errors (set[str]): All errors detected in this check.
+        error_count (Counter): The handler's error counts. The "grad_not_orth" (corrections made
+            without a simultaneous algo_tet) and "grad_not_orth_nbands" (NBANDS increases) counts
+            are updated here.
+        directory (str): Calculation directory, used to read NBANDS from the OUTCAR.
+
+    Returns:
+        list[dict]: Actions to apply.
+    """
+    fallback = []
+    if _get_algo(incar) in {"all", "damped"}:
+        fallback = [{"dict": "INCAR", "action": {"_set": {"ALGO": _fallback_algo(incar)}}}]
+    # Often coincides with algo_tet, in which case changing ALGO resolves both.
+    if "algo_tet" in errors:
+        return fallback
+
+    # Otherwise the error is numerical: the wavefunctions lose orthonormality in the Davidson steps.
+    # VASP staff have traced it to Intel-compiled VASP on AMD CPUs (https://vasp.at/forum/viewtopic.php?p=25241)
+    # and to meta-GGAs restarted from CHGCAR without TAUCAR or too few NBANDS
+    # (https://vasp.at/forum/viewtopic.php?p=33191). Moving off ALGO = All/Damped is the fix that works
+    # in practice, so it is tried first; more bands are tried once ALGO is already Normal/Fast.
+    warnings.warn(
+        "EDWAV error reported by VASP without a simultaneous algo_tet error. This has been traced to "
+        "Intel-compiled VASP on AMD CPUs, where a GNU or AOCC build avoids it, and, for meta-GGAs restarted "
+        "from CHGCAR, to a missing TAUCAR.",
+        UserWarning,
     )
-    # Filled bands are printed as 2 without spin polarization and as 1 otherwise.
-    full = 1 if outcar.spin or outcar.noncollinear else 2
-    return any(0.01 < float(row[0]) / full < 0.99 for table in tables for row in table)
+    if error_count["grad_not_orth"] >= 2:
+        return []
+    error_count["grad_not_orth"] += 1
+    if fallback:
+        # For this crash with ALGO = All from random orbitals, VASP advises converging with
+        # ALGO = Normal first, not Fast (https://vasp.at/wiki/Known_issues).
+        return [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
+    if error_count["grad_not_orth_nbands"] == 0 and (
+        nbands := incar.get("NBANDS") or VaspErrorHandler._get_nbands_from_outcar(directory)
+    ):
+        error_count["grad_not_orth_nbands"] += 1
+        return [{"dict": "INCAR", "action": {"_set": {"NBANDS": max(int(1.1 * nbands), nbands + 1)}}}]
+    return []
 
 
 class LrfCommutatorHandler(ErrorHandler):
@@ -1170,6 +1157,19 @@ class LrfCommutatorHandler(ErrorHandler):
 
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": list(self.errors), "actions": actions}
+
+
+def _has_partial_occupancies(outcar: Outcar) -> bool:
+    """Whether the OUTCAR lists any partially occupied band, i.e. the system is treated as a metal."""
+    tables = outcar.read_table_pattern(
+        header_pattern=r"band No\.\s+band energies\s+occupation",
+        row_pattern=r"\d+\s+-?\d+\.\d+\s+(-?\d+\.\d+)",
+        footer_pattern=r"",
+        last_one_only=False,
+    )
+    # Filled bands are printed as 2 without spin polarization and as 1 otherwise.
+    full = 1 if outcar.spin or outcar.noncollinear else 2
+    return any(0.01 < float(row[0]) / full < 0.99 for table in tables for row in table)
 
 
 class StdErrHandler(ErrorHandler):
@@ -2079,35 +2079,6 @@ class NonConvergingErrorHandler(ErrorHandler):
         )
 
 
-def _parse_slurm_time(time_limit: str) -> int | None:
-    """Convert a Slurm time limit to seconds.
-
-    Slurm accepts "minutes", "minutes:seconds", "hours:minutes:seconds", "days-hours",
-    "days-hours:minutes" and "days-hours:minutes:seconds". A bare number is minutes.
-
-    Args:
-        time_limit (str): Slurm time limit, e.g. the value of SBATCH_TIMELIMIT.
-
-    Returns:
-        int | None: Time limit in seconds, or None if the limit is unlimited.
-    """
-    time_limit = time_limit.strip()
-    if time_limit.upper() in {"UNLIMITED", "INFINITE"}:
-        return None
-    days, _, clock = time_limit.rpartition("-")
-    fields = [int(f) for f in clock.split(":")]
-    if days:
-        # "days-hours[:minutes[:seconds]]"
-        hours, minutes, seconds = [*fields, 0, 0][:3]
-    elif len(fields) == 3:
-        hours, minutes, seconds = fields
-    else:
-        # "minutes" or "minutes:seconds"
-        hours = 0
-        minutes, seconds = [*fields, 0][:2]
-    return ((int(days or 0) * 24 + hours) * 60 + minutes) * 60 + seconds
-
-
 class WalltimeHandler(ErrorHandler):
     """
     Check if a run is nearing the walltime. If so, write a STOPCAR with
@@ -2212,6 +2183,35 @@ class WalltimeHandler(ErrorHandler):
         for action in actions:
             modder.modify(action["action"], action["file"])
         return {"errors": ["Walltime reached"], "actions": None}
+
+
+def _parse_slurm_time(time_limit: str) -> int | None:
+    """Convert a Slurm time limit to seconds.
+
+    Slurm accepts "minutes", "minutes:seconds", "hours:minutes:seconds", "days-hours",
+    "days-hours:minutes" and "days-hours:minutes:seconds". A bare number is minutes.
+
+    Args:
+        time_limit (str): Slurm time limit, e.g. the value of SBATCH_TIMELIMIT.
+
+    Returns:
+        int | None: Time limit in seconds, or None if the limit is unlimited.
+    """
+    time_limit = time_limit.strip()
+    if time_limit.upper() in {"UNLIMITED", "INFINITE"}:
+        return None
+    days, _, clock = time_limit.rpartition("-")
+    fields = [int(f) for f in clock.split(":")]
+    if days:
+        # "days-hours[:minutes[:seconds]]"
+        hours, minutes, seconds = [*fields, 0, 0][:3]
+    elif len(fields) == 3:
+        hours, minutes, seconds = fields
+    else:
+        # "minutes" or "minutes:seconds"
+        hours = 0
+        minutes, seconds = [*fields, 0][:2]
+    return ((int(days or 0) * 24 + hours) * 60 + minutes) * 60 + seconds
 
 
 class CheckpointHandler(ErrorHandler):
