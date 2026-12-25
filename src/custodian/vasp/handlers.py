@@ -240,28 +240,6 @@ def _uses_linear_mixing(incar: dict) -> bool:
     return incar.get("ISPIN", 1) != 2 or incar.get("BMIX_MAG", 1.0) <= _LINEAR_BMIX
 
 
-def _degrees_of_freedom(incar: Incar, poscar: Poscar) -> int:
-    """Number of degrees of freedom of a relaxation (https://vasp.at/wiki/ISIF).
-
-    Counts the ion coordinates that selective dynamics leaves free (less the three rigid translations if
-    all of them are free) and the cell components that ISIF lets change. Symmetry is not considered.
-
-    Args:
-        incar: INCAR of the run.
-        poscar: POSCAR of the run.
-
-    Returns:
-        int: Number of degrees of freedom.
-    """
-    isif = incar.get("ISIF", 2)
-    dof = 0
-    if isif not in {5, 6, 7}:  # the ions move
-        flags = poscar.selective_dynamics
-        dof = 3 * len(poscar.structure) - 3 if flags is None or np.all(flags) else int(np.array(flags).sum())
-    # The cell: shape and volume (3, 6), shape only (4, 5) or volume only (7, 8).
-    return dof + {3: 6, 4: 5, 5: 5, 6: 6, 7: 1, 8: 1}.get(isif, 0)
-
-
 def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
     """Return corrections for a non-orthogonal EDWAV gradient.
 
@@ -1584,15 +1562,13 @@ class UnconvergedErrorHandler(ErrorHandler):
                         actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
         elif not v.converged_ionic:
-            # Continue from CONTCAR. The structure should now be close to the minimum, where VASP
-            # recommends RMM-DIIS (IBRION = 1) for more than 20 degrees of freedom and conjugate gradient
-            # (IBRION = 2) for fewer (https://vasp.at/wiki/Structure_optimization). Only VASP's own relaxation
-            # algorithms are switched, so that e.g. an improved dimer search (IBRION = 44) is not turned into
-            # a minimization, and a VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
+            # Just continue optimizing with RMM-DIIS, which is efficient close to a minimum
+            # (https://vasp.at/wiki/Structure_optimization), and let other handlers fix ionic optimizer
+            # parameters. An improved dimer search (IBRION = 44) is not turned into a minimization, and a
+            # VTST optimizer (nonzero IOPT) keeps the IBRION = 3 it runs with.
             vi = VaspInput.from_directory(directory)
-            if vi["INCAR"].get("IBRION") in {1, 2, 3} and not vi["INCAR"].get("IOPT"):
-                ibrion = 1 if _degrees_of_freedom(vi["INCAR"], vi["POSCAR"]) > 20 else 2
-                actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": ibrion}}})
+            if vi["INCAR"].get("IBRION") != 44 and not vi["INCAR"].get("IOPT"):
+                actions.append({"dict": "INCAR", "action": {"_set": {"IBRION": 1}}})
             if is_valid_poscar("CONTCAR", directory):
                 actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
 
