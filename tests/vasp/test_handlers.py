@@ -1901,6 +1901,30 @@ def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> N
     assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == expected
 
 
+@pytest.mark.parametrize(
+    ("species", "tags", "nbands"),
+    [("Ce", {}, 44), ("Fe", {"METAGGA": "R2SCAN"}, 44), ("Fe", {}, None)],
+)
+def test_last_resort_extra_bands(tmp_path, monkeypatch, species, tags, nbands) -> None:
+    """The last-resort mixing step adds bands for f electrons and meta-GGAs."""
+    shutil.copy(f"{TEST_FILES}/KPOINTS", tmp_path / "KPOINTS")  # no POTCAR: it would rename the species
+    structure = Structure(Lattice.cubic(4.0), [species], [[0, 0, 0]])
+    structure.to(filename=str(tmp_path / "POSCAR"), fmt="poscar")
+    structure.to(filename=str(tmp_path / "CONTCAR"), fmt="poscar")
+    incar = Incar({"ALGO": "All", "ISMEAR": 0, "NBANDS": 40} | tags)
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=structure,
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    for handler in (NonConvergingErrorHandler(), UnconvergedErrorHandler()):
+        incar.write_file(tmp_path / "INCAR")
+        dct = handler.correct(directory=str(tmp_path))
+        assert dct["actions"][0]["action"]["_set"].get("NBANDS") == nbands
+
+
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     """A hybrid already on ALGO = Damped must not be switched back to ALGO = All."""
     _write_vasprun("vasprun.xml.electronic_hybrid_all", tmp_path / "vasprun.xml", "Damped")
