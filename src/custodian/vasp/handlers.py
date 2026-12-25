@@ -240,6 +240,19 @@ def _uses_linear_mixing(incar: dict) -> bool:
     return incar.get("ISPIN", 1) != 2 or incar.get("BMIX_MAG", 1.0) <= _LINEAR_BMIX
 
 
+def _reduced_time_step(incar: dict) -> dict[str, float]:
+    """A halved TIME for an ALGO = Damped run that does not converge (https://vasp.at/wiki/LHFCALC).
+
+    Args:
+        incar: INCAR of the run.
+
+    Returns:
+        dict[str, float]: The new TIME, or nothing once TIME is 0.2 or less.
+    """
+    time_step = incar.get("TIME", 0.4)
+    return {"TIME": time_step / 2} if time_step > 0.2 else {}
+
+
 def _correct_grad_not_orth(incar: Incar, errors: set[str], error_count: Counter, directory: str) -> list[dict]:
     """Return corrections for a non-orthogonal EDWAV gradient.
 
@@ -1545,7 +1558,9 @@ class UnconvergedErrorHandler(ErrorHandler):
             # These progressively switch to more stable but more
             # expensive algorithms.
             if len(actions) == 0:
-                if algo == "veryfast":
+                if algo == "damped" and (time_step := _reduced_time_step(v.incar)):
+                    actions.append({"dict": "INCAR", "action": {"_set": time_step}})
+                elif algo == "veryfast":
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}})
                 elif algo == "fast":
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
@@ -2030,7 +2045,9 @@ class NonConvergingErrorHandler(ErrorHandler):
         # These progressively switch to more stable but more
         # expensive algorithms.
         if len(actions) == 0:
-            if algo == "veryfast":
+            if algo == "damped" and (time_step := _reduced_time_step(incar)):
+                actions.append({"dict": "INCAR", "action": {"_set": time_step}})
+            elif algo == "veryfast":
                 # Hybrids do not support Fast or VeryFast.
                 faster = "Normal" if incar.get("LHFCALC", False) else "Fast"
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": faster}}})
