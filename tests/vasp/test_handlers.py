@@ -1843,6 +1843,36 @@ def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
     assert all(a["action"]["_set"].get("ALGO") != "All" for a in dct["actions"] or [])
 
 
+@pytest.mark.parametrize("algo", ["Normal", "Fast"])
+def test_potential_only_functional_never_gets_algo_all(tmp_path, monkeypatch, algo) -> None:
+    """MBJ has no energy functional, so the direct optimizers are not usable."""
+    for name in ("KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    incar = Incar({"METAGGA": "MBJ", "ALGO": algo, "ISMEAR": 0})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"]
+    assert all(a["action"]["_set"].get("ALGO") != "All" for a in dct["actions"])
+
+
+@pytest.mark.parametrize(
+    "message", ["Error EDDDAV: Call to ZHEGV failed", "ERROR EDDIAG: Call to routine ZHEEV failed!"]
+)
+def test_potential_only_functional_error_fixes(tmp_path, message) -> None:
+    _setup_error_run(tmp_path, {"METAGGA": "MBJ", "ALGO": "Fast"}, message)
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    actions = handler.correct(directory=tmp_path)["actions"]
+    assert {"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}} in actions
+
+
 def test_potim_check_uses_directory(tmp_path, monkeypatch) -> None:
     run_dir = tmp_path / "run"
     shutil.copytree(f"{TEST_FILES}/potim", run_dir)
