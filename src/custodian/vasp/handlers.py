@@ -616,11 +616,12 @@ class VaspErrorHandler(ErrorHandler):
                     )
 
                 # Based on VASP forum's recommendation, you should delete the
-                # CHGCAR and WAVECAR when dealing with this error.
+                # CHGCAR (and TAUCAR) and WAVECAR when dealing with this error.
                 # A.S.R.: Then why only delete them now?
                 if vi["INCAR"].get("ICHARG", 0) < 10:
                     actions += [
                         {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+                        {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
                         {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
                     ]
                 self.error_count["brmix"] += 1
@@ -674,10 +675,11 @@ class VaspErrorHandler(ErrorHandler):
                             zpotrf_actions.append(
                                 {"dict": "POSCAR", "action": {"_set": {"structure": structure.as_dict()}}}
                             )
-                            # VASP recommends deleting CHGCAR/WAVECAR if incompatible with the structure.
+                            # VASP recommends deleting CHGCAR/TAUCAR/WAVECAR if incompatible with the structure.
                             if incar.get("ICHARG", 0) < 10:
                                 zpotrf_actions += [
                                     {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+                                    {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
                                     {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
                                 ]
                 else:
@@ -737,8 +739,15 @@ class VaspErrorHandler(ErrorHandler):
 
         if "coef" in self.errors:
             actions.append({"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}})
-            chgcar = os.path.join(directory, "CHGCAR")
-            if vi["INCAR"].get("ICHARG", 0) in {0, 2} and os.path.isfile(chgcar) and os.path.getsize(chgcar) > 0:
+            # Meta-GGAs also need the TAUCAR, since restarting them from the CHGCAR alone can lead to
+            # EDWAV errors (https://vasp.at/forum/viewtopic.php?p=33191).
+            restart_files = ["CHGCAR"]
+            if str(vi["INCAR"].get("METAGGA", "None")).lower() != "none":
+                restart_files.append("TAUCAR")
+            restart_paths = [os.path.join(directory, file) for file in restart_files]
+            if vi["INCAR"].get("ICHARG", 0) in {0, 2} and all(
+                os.path.isfile(path) and os.path.getsize(path) > 0 for path in restart_paths
+            ):
                 actions.append({"dict": "INCAR", "action": {"_set": {"ICHARG": 1}}})
 
         if "brions" in self.errors:
@@ -835,6 +844,7 @@ class VaspErrorHandler(ErrorHandler):
             if vi["INCAR"].get("ICHARG", 0) < 10:
                 actions += [
                     {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+                    {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
                     {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
                 ]
             self.error_count["eddrmm"] += 1
@@ -844,7 +854,10 @@ class VaspErrorHandler(ErrorHandler):
             if is_valid_poscar("CONTCAR", directory):
                 actions.append({"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}})
             if vi["INCAR"].get("ICHARG", 0) < 10:
-                actions.append({"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}})
+                actions += [
+                    {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+                    {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
+                ]
 
             # This sometimes comes up with ALGO = Fast. We will switch the ALGO.
             if _get_algo(vi["INCAR"]) != "all":
@@ -1244,8 +1257,9 @@ class AliasingErrorHandler(ErrorHandler):
                         actions.append({"dict": "INCAR", "action": {"_set": changes_dict}})
                         if vi["INCAR"].get("ICHARG", 0) < 10:
                             delete_chgcar = {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}}
+                            delete_taucar = {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}}
                             delete_wavecar = {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}}
-                            actions += [delete_chgcar, delete_wavecar]
+                            actions += [delete_chgcar, delete_taucar, delete_wavecar]
                         break
 
         if "aliasing_incar" in self.errors:
@@ -1258,6 +1272,10 @@ class AliasingErrorHandler(ErrorHandler):
                 actions += [
                     {
                         "file": "CHGCAR",
+                        "action": {"_file_delete": {"mode": "actual"}},
+                    },
+                    {
+                        "file": "TAUCAR",
                         "action": {"_file_delete": {"mode": "actual"}},
                     },
                     {

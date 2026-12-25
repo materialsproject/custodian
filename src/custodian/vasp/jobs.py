@@ -34,6 +34,7 @@ VASP_OUTPUT_FILES = (
     "vasprun.xml",
     "CHGCAR",
     "CHG",
+    "TAUCAR",
     "EIGENVAL",
     "OSZICAR",
     "WAVECAR",
@@ -59,6 +60,7 @@ VASP_NEB_OUTPUT_SUB_FILES = (
     "PROCAR",
     "OSZICAR",
     "OUTCAR",
+    "TAUCAR",
     "WAVECAR",
     "XDATCAR",
 )
@@ -134,7 +136,7 @@ class VaspJob(Job):
                 to the last argument of the standard vasp_cmd.
             copy_magmom (bool): Whether to copy the final magmom from the
                 OUTCAR to the next INCAR. Useful for multi-relaxation runs
-                where the CHGCAR and WAVECAR are sometimes deleted (due to
+                where the CHGCAR, TAUCAR and WAVECAR are sometimes deleted (due to
                 changes in fft grid, etc.). Only applies to non-final runs.
             auto_continue (bool): Whether to automatically continue a run
                 if a STOPCAR is present. This is very useful if using the

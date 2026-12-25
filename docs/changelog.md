@@ -8,6 +8,7 @@ nav_order: 2
 
 ## Unreleased
 
+* VASP: handle TAUCAR wherever CHGCAR is handled. It is now suffixed by `VaspJob`/`VaspNEBJob` postprocessing and deleted alongside CHGCAR by `VaspErrorHandler` and `AliasingErrorHandler`. For meta-GGAs, the `coef` correction now sets ICHARG = 1 only if both CHGCAR and TAUCAR are nonempty.
 * **Breaking:** Remove `ScanMetalHandler` (deprecated since 2023-11-03); use `KspacingMetalHandler` instead.
 * **Breaking:** Remove `NwchemJob.gzipped` (deprecated since 2014-01-22); use `Custodian(gzipped_output=True)` instead. Positional callers must omit the old `gzipped` argument before `backup`.
 
