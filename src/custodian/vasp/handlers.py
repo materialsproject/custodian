@@ -195,6 +195,26 @@ def _fallback_algo(incar: Incar) -> str:
     return "Normal"
 
 
+def _extra_bands(incar: dict, structure: Structure, nbands: int | None) -> dict[str, int]:
+    """10% more NBANDS for meta-GGAs and f-electron systems.
+
+    VASP's default NBANDS is often too small to converge these
+    (https://vasp.at/wiki/Troubleshooting_electronic_convergence).
+
+    Args:
+        incar: INCAR of the run.
+        structure: Structure of the run.
+        nbands: NBANDS of the run, if known.
+
+    Returns:
+        dict[str, int]: The new NBANDS, or nothing for other systems or if NBANDS is unknown.
+    """
+    metagga = str(incar.get("METAGGA", "None")).lower() not in {"none", "--"}
+    if nbands and (metagga or any(element.block == "f" for element in structure.composition.elements)):
+        return {"NBANDS": max(int(1.1 * nbands), nbands + 1)}
+    return {}
+
+
 def _is_potential_only(incar: dict) -> bool:
     """Whether the functional is only a potential (e.g. MBJ), which rules out ALGO = All and Damped.
 
@@ -1559,6 +1579,8 @@ class UnconvergedErrorHandler(ErrorHandler):
                     new_settings = {"ISTART": 1, "ALGO": "Normal", **_linear_mixing(v.incar, halve=False)}
 
                     if not all(v.incar.get(k, "") == val for k, val in new_settings.items()):
+                        nbands = v.incar.get("NBANDS") or VaspErrorHandler._get_nbands_from_outcar(directory)
+                        new_settings |= _extra_bands(v.incar, v.final_structure, nbands)
                         actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
         elif not v.converged_ionic:
@@ -2048,6 +2070,8 @@ class NonConvergingErrorHandler(ErrorHandler):
                 # ICHARG >= 10 is a non-self-consistent run; restarting from atomic densities would make it SCF.
                 if incar.get("ICHARG", 0) < 10:
                     new_settings["ICHARG"] = 2
+                nbands = incar.get("NBANDS") or VaspErrorHandler._get_nbands_from_outcar(directory)
+                new_settings |= _extra_bands(incar, vi["POSCAR"].structure, nbands)
                 actions.append({"dict": "INCAR", "action": {"_set": new_settings}})
 
         if actions:
