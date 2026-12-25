@@ -1912,6 +1912,7 @@ def test_damped_time_step_reduced(tmp_path, monkeypatch, tags, expected) -> None
         converged=False,
         converged_electronic=False,
         final_structure=Structure.from_file(tmp_path / "POSCAR"),
+        vasp_version="6.4.2",
     )
     monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
     for handler in (NonConvergingErrorHandler(nionic_steps=3), UnconvergedErrorHandler()):
