@@ -1842,6 +1842,7 @@ def test_unconverged_metagga_already_all(tmp_path) -> None:
         ({"IBRION": 1, "ISIF": 7}, None, 2),  # volume only: 1
         ({"IBRION": 1, "ISIF": 2}, 1, 2),  # one free atom: 3
         ({"IBRION": 44}, None, 44),  # not a relaxation
+        ({"IBRION": 3, "IOPT": 7, "POTIM": 0}, None, 3),  # VTST optimizer
     ],
 )
 def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, free_atoms, expected) -> None:
