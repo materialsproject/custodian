@@ -2442,6 +2442,24 @@ def test_vasp_error_handler_single_corrections(tmp_path, incar, message, kpoints
             assert key not in written
 
 
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("not all point group operations", []),
+        ("internal error in subroutine PRICEL", [{"dict": "INCAR", "action": {"_set": {"SYMPREC": 1e-8}}}]),
+        ("RHOSYG internal error", []),
+    ],
+    ids=["ibzkpt", "pricel", "rhosyg"],
+)
+def test_isym_minus_one_is_kept(tmp_path, message, expected) -> None:
+    """ISYM = -1 switches all symmetry off, so no fix may raise it to 0."""
+    _setup_error_run(tmp_path, {"ISYM": -1, "SYMPREC": 1e-4 if "RHOSYG" in message else 1e-5}, message)
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    assert (handler.correct(directory=tmp_path)["actions"] or []) == expected
+    assert Incar.from_file(tmp_path / "INCAR")["ISYM"] == -1
+
+
 def test_ibzkpt_ladder(tmp_path) -> None:
     """ibzkpt: ISYM = 0, then SYMPREC = 1e-6, then nothing left to try."""
     _setup_error_run(tmp_path, {"ISMEAR": 0}, "not all point group operations")
