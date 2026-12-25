@@ -923,6 +923,10 @@ class KspacingMetalHandlerTest(MatSciTest):
         assert Incar.from_file("INCAR")["KSPACING"] == 0.22
         os.remove("vasprun.xml")
 
+    def test_check_skips_when_kpoints_file_exists(self) -> None:
+        shutil.copy(f"{TEST_FILES}/KPOINTS", f"{self.tmp_path}/KPOINTS")
+        assert not KspacingMetalHandler().check()
+
     def test_check_with_non_kspacing_wf(self) -> None:
         shutil.copy(f"{TEST_FILES}/INCAR", f"{self.tmp_path}/INCAR")
         shutil.copy(f"{TEST_FILES}/vasprun.xml", f"{self.tmp_path}/vasprun.xml")
@@ -1833,6 +1837,23 @@ def test_brmix_kspacing_ladder(tmp_path) -> None:
     assert handler.error_count["brmix"] == 4
 
 
+@pytest.mark.parametrize(
+    ("message", "error_counts"),
+    [("DENTET", {}), ("BRMIX: very serious problems", {"brmix": 2})],
+)
+def test_kspacing_left_alone_when_kpoints_file_exists(tmp_path, message, error_counts) -> None:
+    """VASP ignores KSPACING when there is a KPOINTS file, so changing it would do nothing."""
+    _setup_error_run(tmp_path, {"KSPACING": 0.5, "KGAMMA": False, "ISMEAR": -5}, message)
+    Kpoints.gamma_automatic((4, 4, 4)).write_file(tmp_path / "KPOINTS")
+    handler = VaspErrorHandler()
+    handler.error_count.update(error_counts)
+    assert handler.check(directory=tmp_path)
+    handler.correct(directory=tmp_path)
+    incar = Incar.from_file(tmp_path / "INCAR")
+    assert incar["KSPACING"] == 0.5
+    assert incar["KGAMMA"] is False
+
+
 def test_brmix_no_outcar_skips_rerun(tmp_path) -> None:
     """Without a valid OUTCAR the ISTART = 1 rerun is skipped (does not rely on assert)."""
     Incar({"ISMEAR": 0}).write_file(tmp_path / "INCAR")
@@ -2433,6 +2454,8 @@ def _correct_error(tmp_path: Path, incar: dict, message: str, kpoints: Kpoints |
     _setup_error_run(tmp_path, incar, message)
     if kpoints is not None:
         kpoints.write_file(tmp_path / "KPOINTS")
+    elif "KSPACING" in incar:
+        (tmp_path / "KPOINTS").unlink()  # VASP only uses KSPACING without a KPOINTS file
     handler = VaspErrorHandler()
     assert handler.check(directory=tmp_path)
     return handler.correct(directory=tmp_path)
@@ -2672,8 +2695,10 @@ def test_mesh_symmetry_check_skips(tmp_path, monkeypatch) -> None:
     handler = MeshSymmetryErrorHandler()
     assert not handler.check(directory=tmp_path)
 
-    Incar({"ISYM": 2}).write_file(tmp_path / "INCAR")
     _MP_444.write_file(tmp_path / "KPOINTS")
+    assert handler.check(directory=tmp_path)  # the KPOINTS file takes precedence over KSPACING
+
+    Incar({"ISYM": 2}).write_file(tmp_path / "INCAR")
     assert handler.check(directory=tmp_path)  # no vasprun.xml
 
     (tmp_path / "vasp.out").write_text("nothing to see here\n")
