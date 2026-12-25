@@ -2725,6 +2725,38 @@ def test_stopped_run_handler_archives_directory(tmp_path, monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("incar", "expected"),
     [
+        ({"ALGO": "All", "ISPIN": 2}, {"TIME": 0.2}),
+        ({"ALGO": "All", "METAGGA": "R2SCAN", "TIME": 0.1}, {"ALGO": "Normal"}),
+        ({"ALGO": "All"}, {"ALGO": "Normal"}),
+    ],
+)
+def test_positive_energy_keeps_recommended_all(tmp_path, incar, expected) -> None:
+    """For systems where VASP recommends ALGO = All, a smaller TIME is tried first."""
+    for name in ("KPOINTS", "POSCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    Incar(incar).write_file(tmp_path / "INCAR")
+    dct = PositiveEnergyErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": expected}}]
+
+
+@pytest.mark.parametrize(
+    ("incar", "expected"),
+    [
+        ({"ALGO": "All", "LDAU": True}, {"LSCALAPACK": False}),
+        ({"ALGO": "All", "LDAU": True, "LSCALAPACK": False}, {"ALGO": "Normal"}),
+        ({"ALGO": "Fast", "LDAU": True}, {"ALGO": "Normal"}),
+    ],
+)
+def test_pssyevx_keeps_recommended_all(tmp_path, incar, expected) -> None:
+    _setup_error_run(tmp_path, incar, "ERROR in subspace rotation PSSYEVX")
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    assert handler.correct(directory=tmp_path)["actions"] == [{"dict": "INCAR", "action": {"_set": expected}}]
+
+
+@pytest.mark.parametrize(
+    ("incar", "expected"),
+    [
         ({"ALGO": "Normal", "IBRION": 2, "POTIM": 0.5}, [{"dict": "INCAR", "action": {"_set": {"POTIM": 0.25}}}]),
         ({"ALGO": "Normal", "IBRION": -1}, None),
     ],
