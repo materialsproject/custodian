@@ -111,15 +111,13 @@ class VaspErrorHandlerTest(MatSciTest):
     def test_subspace(self) -> None:
         handler = VaspErrorHandler("vasp.subspace")
         handler.check()
-        dct = handler.correct()
+        with pytest.warns(UserWarning, match="LREAL or PREC"):
+            dct = handler.correct()
         assert dct["errors"] == ["subspacematrix"]
-        assert dct["actions"] == [{"action": {"_set": {"LREAL": False}}, "dict": "INCAR"}]
-
-        # 2nd error should set PREC to accurate.
-        handler.check()
-        dct = handler.correct()
-        assert dct["errors"] == ["subspacematrix"]
-        assert dct["actions"] == [{"action": {"_set": {"PREC": "Accurate"}}, "dict": "INCAR"}]
+        assert not dct["actions"]
+        incar = Incar.from_file("INCAR")
+        assert incar["LREAL"] == "Auto"
+        assert "PREC" not in incar
 
     def test_check_correct(self) -> None:
         handler = VaspErrorHandler("vasp.ksymm")
@@ -139,9 +137,10 @@ class VaspErrorHandlerTest(MatSciTest):
 
         handler = VaspErrorHandler("vasp.real_optlay")
         handler.check()
-        dct = handler.correct()
+        with pytest.warns(UserWarning, match="LREAL or PREC"):
+            dct = handler.correct()
         assert dct["errors"] == ["real_optlay"]
-        assert dct["actions"] == [{"action": {"_set": {"LREAL": False}}, "dict": "INCAR"}]
+        assert not dct["actions"]
 
     def test_mesh_symmetry(self) -> None:
         handler = MeshSymmetryErrorHandler("vasp.ibzkpt")
@@ -361,9 +360,12 @@ class VaspErrorHandlerTest(MatSciTest):
     def test_nicht_konv(self) -> None:
         handler = VaspErrorHandler("vasp.nicht_konvergent")
         assert handler.check() is True
-        assert handler.correct()["errors"] == ["nicht_konv"]
+        with pytest.warns(UserWarning, match="LREAL or PREC"):
+            dct = handler.correct()
+        assert dct["errors"] == ["nicht_konv"]
+        assert not dct["actions"]
         incar = Incar.from_file("INCAR")
-        assert incar["LREAL"] is False
+        assert incar["LREAL"] == "Auto"
 
     def test_edddav(self) -> None:
         shutil.copy("CONTCAR.eddav_eddrmm", "CONTCAR")
@@ -831,10 +833,7 @@ class UnconvergedErrorHandlerTest(MatSciTest):
         assert handler.check()
         dct = handler.correct()
         assert set(dct["errors"]) == {"Unconverged", "psmaxn"}
-        assert dct["actions"] == [
-            {"action": {"_set": {"ALGO": "Normal"}}, "dict": "INCAR"},
-            {"dict": "INCAR", "action": {"_set": {"LREAL": False}}},
-        ]
+        assert dct["actions"] == [{"action": {"_set": {"ALGO": "Normal"}}, "dict": "INCAR"}]
         tracked_lru_cache.tracked_cache_clear()
 
     def test_uncorrectable(self) -> None:
