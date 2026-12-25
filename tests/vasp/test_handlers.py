@@ -1881,6 +1881,7 @@ def test_unconverged_metagga_unset_ismear(tmp_path, monkeypatch) -> None:
     ("tags", "expected"),
     [
         ({"IBRION": 2}, 1),
+        ({"IBRION": 0}, 0),  # molecular dynamics
         ({"IBRION": 44}, 44),  # improved dimer search
         ({"IBRION": 3, "IOPT": 7, "POTIM": 0}, 3),  # VTST optimizer
     ],
@@ -1898,6 +1899,32 @@ def test_unconverged_ionic_optimizer(tmp_path, monkeypatch, tags, expected) -> N
     dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
     assert {"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}} in dct["actions"]
     assert Incar.from_file(tmp_path / "INCAR")["IBRION"] == expected
+
+
+def test_unconverged_irc_is_not_continued(tmp_path, monkeypatch) -> None:
+    """An IRC run starts at the transition state, so it is neither minimized nor continued from CONTCAR."""
+    for name in ("KPOINTS", "POSCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    shutil.copy(tmp_path / "POSCAR", tmp_path / "CONTCAR")
+    Incar({"IBRION": 40, "NSW": 2}).write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(incar={}, converged=False, converged_electronic=True, converged_ionic=False)
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    assert UnconvergedErrorHandler().correct(directory=str(tmp_path)) == {"errors": ["Unconverged"], "actions": None}
+
+
+@pytest.mark.parametrize("vtst_fixes", [False, True])
+@pytest.mark.parametrize("ibrion", [40, 44])
+def test_zbrent_keeps_transition_state_search(tmp_path, ibrion, vtst_fixes) -> None:
+    """Repeated ZBRENT errors never move an IRC or dimer run to another optimizer."""
+    _setup_error_run(tmp_path, {"IBRION": ibrion, "NSW": 50}, "ZBRENT: fatal internal in")
+    handler = VaspErrorHandler(vtst_fixes=vtst_fixes)
+    for _ in range(2):
+        (tmp_path / "vasp.out").write_text("ZBRENT: fatal internal in\n")
+        assert handler.check(directory=tmp_path)
+        handler.correct(directory=tmp_path)
+    incar = Incar.from_file(tmp_path / "INCAR")
+    assert incar["IBRION"] == ibrion
+    assert "IOPT" not in incar
 
 
 def test_unconverged_hybrid_damped_no_ping_pong(tmp_path) -> None:
