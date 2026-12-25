@@ -1290,7 +1290,7 @@ class PotimHandlerTest(MatSciTest):
         new_potim = incar["POTIM"]
 
         assert original_potim == new_potim
-        assert incar["IBRION"] == 3
+        assert incar["IBRION"] == 2
 
 
 class LrfCommHandlerTest(MatSciTest):
@@ -1986,6 +1986,16 @@ def test_potim_check_uses_directory(tmp_path, monkeypatch) -> None:
     shutil.copytree(f"{TEST_FILES}/potim", run_dir)
     monkeypatch.chdir(tmp_path)  # no POSCAR in cwd
     assert PotimErrorHandler().check(directory=str(run_dir))
+
+
+@pytest.mark.parametrize("ibrion", [2, 44])
+def test_potim_small_potim_keeps_optimizer(tmp_path, ibrion) -> None:
+    """Only RMM-DIIS is swapped out; otherwise POTIM is halved and no run is moved to damped MD."""
+    Incar({"IBRION": ibrion, "POTIM": 0.15}).write_file(tmp_path / "INCAR")
+    for name in ("KPOINTS", "POSCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    dct = PotimErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"POTIM": 0.075}}}]
 
 
 def test_nonconverging_hybrid_damped_not_switched_to_all(tmp_path) -> None:
