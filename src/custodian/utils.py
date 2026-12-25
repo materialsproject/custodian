@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import shutil
 import tarfile
 from glob import glob
 from typing import TYPE_CHECKING
@@ -43,6 +44,36 @@ def backup(filenames, prefix="error", directory="./") -> None:
         for fname in filenames:
             for file in glob(os.path.join(directory, fname)):
                 tar.add(file, arcname=os.path.join(prefix, os.path.basename(file)))
+
+
+def convert_to_unix_line_endings(filenames, directory="./") -> None:
+    """
+    Convert Windows (CRLF) line endings to Unix (LF) ones, like dos2unix but
+    without needing it to be installed. Missing files are skipped, and a file
+    that cannot be converted is logged and left as it is.
+
+    Args:
+        filenames ([str]): Names of the files to convert.
+        directory (str): directory where the files exist
+    """
+    for filename in filenames:
+        path = os.path.join(directory, filename)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as file:
+                content = file.read()
+            if b"\r\n" not in content:
+                continue
+            # Swap in a new file, so the target of a link (e.g., a shared POTCAR) is not modified.
+            tmp_path = f"{path}.tmp"
+            with open(tmp_path, "wb") as file:
+                file.write(content.replace(b"\r\n", b"\n"))
+            shutil.copymode(path, tmp_path)
+            os.replace(tmp_path, path)
+            logging.info(f"Converted Windows line endings in {path}")
+        except OSError as exc:
+            logging.warning(f"Could not convert line endings in {path}: {exc}")
 
 
 def get_execution_host_info():
