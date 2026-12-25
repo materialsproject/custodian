@@ -2,6 +2,7 @@
 
 import logging
 import os
+import signal
 import shutil
 import subprocess
 
@@ -132,7 +133,8 @@ class Cp2kJob(Job):
             open(os.path.join(directory, self.stderr_file), "w", buffering=1) as f_err,
         ):
             # use line buffering for stderr
-            return subprocess.Popen(cmd, cwd=directory, stdout=f_std, stderr=f_err, shell=False)
+            self._process = subprocess.Popen(cmd, cwd=directory, stdout=f_std, stderr=f_err, shell=False)
+            return self._process
 
     # TODO double jobs, file manipulations, etc. should be done in atomate in the future
     # and custodian should only run the job itself
@@ -162,13 +164,103 @@ class Cp2kJob(Job):
             os.remove(os.path.join(directory, "continue.json"))
 
     def terminate(self, directory="./") -> None:
-        """Terminate cp2k."""
-        for cmd in self.cp2k_cmd:
-            if "cp2k" in cmd:
+        """Terminate cp2k.
+
+        Sends SIGTERM/SIGKILL to the process group associated with the CP2K job,
+        rather than using killall which indiscriminately kills all processes with
+        the given name. This is important when Custodian runs on a different node
+        than the CP2K processes.
+
+        Args:
+            directory: Directory of the CP2K run (not used directly but kept for
+                interface consistency).
+        """
+        if not hasattr(self, "_process") or self._process is None or self._process.poll() is not None:
+            logger.warning("No running CP2K process found to terminate")
+            return
+
+        pid = self._process.pid
+
+        if os.name != "nt":
+            # Look up process group ID
+            try:
+                pgid = os.getpgid(pid)
+            except ProcessLookupError:
+                logger.warning(f"Process group for {pid} not found")
+                # Fall back to terminating the process directly
                 try:
-                    os.system(f"killall {cmd}")
-                except Exception:
-                    pass
+                    self._process.terminate()
+                    self._process.wait(timeout=10)
+                    logger.info(f"Process {pid} terminated")
+                    return
+                except (subprocess.TimeoutExpired, Exception) as exc:
+                    logger.warning(f"Failed to terminate process {pid}: {exc}")
+                    return
+
+            # Send SIGTERM to the entire process group
+            logger.info(f"Sending SIGTERM to process group {pgid}")
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                logger.warning(f"Process group {pgid} not found")
+                return
+            except OSError as exc:
+                logger.warning(f"SIGTERM to process group {pgid} failed: {exc}")
+                return
+            else:
+                # Wait for graceful termination
+                try:
+                    self._process.wait(timeout=10)
+                    logger.info(f"Process {pid} terminated gracefully")
+                    return
+                except subprocess.TimeoutExpired:
+                    logger.warning(f"SIGTERM timeout (10s), sending SIGKILL")
+
+            # Escalate to SIGKILL
+            logger.info(f"Sending SIGKILL to process group {pgid}")
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                logger.warning(f"Process group {pgid} not found")
+                return
+            except OSError as exc:
+                logger.warning(f"SIGKILL to process group {pgid} failed: {exc}")
+                return
+            else:
+                # Wait for process to die
+                try:
+                    self._process.wait(timeout=10)
+                    logger.info(f"Process {pid} killed with SIGKILL")
+                    return
+                except subprocess.TimeoutExpired:
+                    pass  # Fall through to parent process fallback
+
+        # Fall back to killing the parent process
+        logger.warning(f"Falling back to killing parent process {pid}")
+        try:
+            self._process.terminate()
+            self._process.wait(timeout=10)
+            logger.info(f"Process {pid} terminated")
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+            logger.info(f"Process {pid} killed")
+
+    def _get_cp2k_pid(self) -> int | None:
+        """Get the PID of the CP2K process from the command.
+
+        Looks through self.cp2k_cmd to find the CP2K executable PID.
+        Since we may not have direct access to the process, we try to find it
+        from the first argument that looks like an executable.
+
+        Returns:
+            int | None: The PID or None if not found.
+        """
+        # Try to get the PID from the process we launched
+        # If _process is available, use it
+        if hasattr(self, "_process") and self._process is not None:
+            return self._process.pid
+        return None
 
     @classmethod
     def gga_static_to_hybrid(

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from pymatgen.io.cp2k.inputs import Cp2kInput
@@ -189,18 +190,47 @@ def test_postprocess_in_other_directory(tmp_path, monkeypatch) -> None:
 
 
 def test_terminate(monkeypatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(os, "system", calls.append)
-    Cp2kJob(cp2k_cmd=["mpirun", "-np", "4", "cp2k.psmp"]).terminate()
-    assert calls == ["killall cp2k.psmp"]
+    import signal
+    import subprocess
+
+    # Mock the process to simulate a running CP2K job
+    mock_process = mock.MagicMock(spec=subprocess.Popen)
+    mock_process.pid = 12345
+    mock_process.poll.return_value = None  # Process is still running
+    mock_process.terminate = mock.MagicMock()
+
+    # Set _process on the instance after job creation
+    job = Cp2kJob(cp2k_cmd=["mpirun", "-np", "4", "cp2k.psmp"])
+    job._process = mock_process
+
+    # Monkeypatch os.getpgid and os.killpg to avoid actual signal sending
+    with mock.patch("os.getpgid", return_value=12345):
+        with mock.patch("os.killpg") as mock_killpg:
+            job.terminate()
+            # Verify killpg was called with SIGTERM
+            mock_killpg.assert_called_once()
+            # Check the signal was SIGTERM (first arg after pgid)
+            call_args = mock_killpg.call_args
+            assert call_args[0][1] == signal.SIGTERM
 
 
 def test_terminate_swallows_errors(monkeypatch) -> None:
-    def boom(cmd):
-        raise OSError(cmd)
+    import signal
 
-    monkeypatch.setattr(os, "system", boom)
-    Cp2kJob(cp2k_cmd=["cp2k.popt"]).terminate()
+    # Mock the process to simulate a running CP2K job
+    mock_process = mock.MagicMock(spec=subprocess.Popen)
+    mock_process.pid = 12345
+    mock_process.poll.return_value = None  # Process is still running
+    mock_process.terminate = mock.MagicMock()
+
+    # Set _process on the instance after job creation
+    job = Cp2kJob(cp2k_cmd=["mpirun", "-np", "4", "cp2k.psmp"])
+    job._process = mock_process
+
+    # Monkeypatch os.getpgid to raise ProcessLookupError
+    with mock.patch("os.getpgid", side_effect=ProcessLookupError):
+        # Should not raise, just log warning
+        job.terminate()
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import signal
 import shlex
 import subprocess
 
@@ -45,7 +46,6 @@ class JDFTxJob(Job):
         Perform the actual JDFTx run.
 
         Returns:
-        -------
             (subprocess.Popen) Used for monitoring.
         """
         cmd = self.jdftx_cmd + " -i " + self.input_file + " -o " + self.output_file
@@ -55,42 +55,96 @@ class JDFTxJob(Job):
             open(os.path.join(directory, self.stderr_file), "w", buffering=1) as f_err,
         ):
             # use line buffering for stderr
-            return subprocess.run(
-                shlex.split(cmd),
-                cwd=directory,
-                stdout=f_std,
-                stderr=f_err,
-                shell=False,
-                check=False,
+            self._process = subprocess.Popen(
+                shlex.split(cmd), cwd=directory, stdout=f_std, stderr=f_err, shell=False
             )
+            return self._process
 
     def postprocess(self, directory="./") -> None:
         """No post-processing required."""
 
     def terminate(self, directory="./") -> None:
-        """Terminate JDFTx."""
-        work_dir = directory
-        logger.info(f"Killing JDFTx processes in {work_dir=}.")
-        for proc in psutil.process_iter():
-            try:
-                if "jdftx" in proc.name():
-                    print("name:", proc.name())
-                    open_paths = [file.path for file in proc.open_files()]
-                    run_path = os.path.join(work_dir, self.output_file)
-                    if (run_path in open_paths) and psutil.pid_exists(proc.pid):
-                        self.terminate_process(proc)
-                        return
-            except (psutil.NoSuchProcess, psutil.AccessDenied) as e:
-                logger.warning(f"Exception {e} encountered while killing JDFTx.")
-                continue
+        """Terminate JDFTx.
 
-        logger.warning(
-            f"Killing JDFTx processes in {work_dir=} failed with subprocess.Popen.terminate(). Resorting to 'killall'."
-        )
-        cmd = self.jdftx_cmd
-        print("cmd:", cmd)
-        if "jdftx" in cmd:
-            subprocess.run(["killall", f"{cmd}"], check=False)
+        Sends SIGTERM/SIGKILL to the process group associated with the JDFTx job,
+        rather than using killall which indiscriminately kills all processes with
+        the given name. This is important when Custodian runs on a different node
+        than the JDFTx processes.
+
+        Args:
+            directory: Directory of the JDFTx run (not used directly but kept for
+                interface consistency).
+        """
+        if not hasattr(self, "_process") or self._process is None or self._process.poll() is not None:
+            logger.warning("No running JDFTx process found to terminate")
+            return
+
+        pid = self._process.pid
+
+        if os.name != "nt":
+            # Look up process group ID
+            try:
+                pgid = os.getpgid(pid)
+            except ProcessLookupError:
+                logger.warning(f"Process group for {pid} not found")
+                # Fall back to terminating the process directly
+                try:
+                    self._process.terminate()
+                    self._process.wait(timeout=10)
+                    logger.info(f"Process {pid} terminated")
+                    return
+                except (subprocess.TimeoutExpired, Exception) as exc:
+                    logger.warning(f"Failed to terminate process {pid}: {exc}")
+                    return
+
+            # Send SIGTERM to the entire process group
+            logger.info(f"Sending SIGTERM to process group {pgid}")
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                logger.warning(f"Process group {pgid} not found")
+                return
+            except OSError as exc:
+                logger.warning(f"SIGTERM to process group {pgid} failed: {exc}")
+                return
+            else:
+                # Wait for graceful termination
+                try:
+                    self._process.wait(timeout=10)
+                    logger.info(f"Process {pid} terminated gracefully")
+                    return
+                except subprocess.TimeoutExpired:
+                    logger.warning(f"SIGTERM timeout (10s), sending SIGKILL")
+
+            # Escalate to SIGKILL
+            logger.info(f"Sending SIGKILL to process group {pgid}")
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                logger.warning(f"Process group {pgid} not found")
+                return
+            except OSError as exc:
+                logger.warning(f"SIGKILL to process group {pgid} failed: {exc}")
+                return
+            else:
+                # Wait for process to die
+                try:
+                    self._process.wait(timeout=10)
+                    logger.info(f"Process {pid} killed with SIGKILL")
+                    return
+                except subprocess.TimeoutExpired:
+                    pass  # Fall through to parent process fallback
+
+        # Fall back to killing the parent process
+        logger.warning(f"Falling back to killing parent process {pid}")
+        try:
+            self._process.terminate()
+            self._process.wait(timeout=10)
+            logger.info(f"Process {pid} terminated")
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+            logger.info(f"Process {pid} killed")
 
     @staticmethod
     def terminate_process(proc, timeout=5):
@@ -103,7 +157,6 @@ class JDFTxJob(Job):
                 # If process is still running after the timeout, kill it
                 logger.warning(f"Process {proc.pid} did not terminate gracefully, killing it.")
                 proc.kill()
-                # proc.wait()
             else:
                 logger.info(f"Process {proc.pid} terminated gracefully.")
         except (psutil.NoSuchProcess, psutil.AccessDenied) as e:
