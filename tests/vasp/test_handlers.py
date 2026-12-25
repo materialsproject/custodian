@@ -762,8 +762,9 @@ class UnconvergedErrorHandlerTest(MatSciTest):
         assert handler.check()
         dct = handler.correct()
         assert dct["errors"] == ["Unconverged"]
+        # ISMEAR = -5, so ALGO = All is not an option
         assert dct == {
-            "actions": [{"action": {"_set": {"ALGO": "All", "ISEARCH": 1}}, "dict": "INCAR"}],
+            "actions": [{"action": {"_set": {"ALGO": "Normal"}}, "dict": "INCAR"}],
             "errors": ["Unconverged"],
         }
         tracked_lru_cache.tracked_cache_clear()
@@ -773,7 +774,8 @@ class UnconvergedErrorHandlerTest(MatSciTest):
         assert handler.check()
         dct = handler.correct()
         assert dct["errors"] == ["Unconverged"]
-        assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Damped", "TIME": 0.5}}}]
+        # ISMEAR = -5, so leave ALGO = All rather than go on to Damped
+        assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
 
     def test_check_correct_electronic_repeat(self) -> None:
         shutil.copy("vasprun.xml.electronic2", "vasprun.xml")
@@ -1616,7 +1618,7 @@ class NonConvergingErrorHandlerTest(MatSciTest):
             assert incar["ALGO"].lower() == algo
 
         # now test meta-GGA and hybrid, should go directly from ALGO = fast to all
-        for updates in ({"METAGGA": "SCAN"}, {"LHFCALC": True, "GGA": "PE"}):
+        for updates in ({"METAGGA": "SCAN", "ISMEAR": 0}, {"LHFCALC": True, "GGA": "PE", "ISMEAR": 0}):
             incar = Incar(original_incar)  # incar.copy() returns dict
             incar.update(updates)
             incar.write_file("INCAR")
@@ -1892,6 +1894,48 @@ def test_potential_only_functional_never_gets_algo_all(tmp_path, monkeypatch, al
 )
 def test_potential_only_functional_error_fixes(tmp_path, message) -> None:
     _setup_error_run(tmp_path, {"METAGGA": "MBJ", "ALGO": "Fast"}, message)
+    handler = VaspErrorHandler()
+    assert handler.check(directory=tmp_path)
+    actions = handler.correct(directory=tmp_path)["actions"]
+    assert {"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}} in actions
+
+
+@pytest.mark.parametrize("tags", [{"LHFCALC": True}, {"METAGGA": "R2SCAN"}], ids=["hybrid", "metagga"])
+def test_no_algo_all_with_tetrahedron(tmp_path, monkeypatch, tags) -> None:
+    """ALGO = All fails with tetrahedron smearing, so no handler may switch to it."""
+    for name in ("KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    incar = Incar({"ISMEAR": -5, "ALGO": "Fast", **tags})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}}]
+
+
+def test_unconverged_hybrid_all_goes_to_damped(tmp_path, monkeypatch) -> None:
+    for name in ("KPOINTS", "POSCAR", "POTCAR"):
+        shutil.copy(f"{TEST_FILES}/{name}", tmp_path / name)
+    incar = Incar({"ISMEAR": 0, "ALGO": "All", "LHFCALC": True})
+    incar.write_file(tmp_path / "INCAR")
+    vasprun = SimpleNamespace(
+        incar=incar,
+        converged=False,
+        converged_electronic=False,
+        final_structure=Structure.from_file(tmp_path / "POSCAR"),
+    )
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    dct = UnconvergedErrorHandler().correct(directory=str(tmp_path))
+    assert dct["actions"] == [{"dict": "INCAR", "action": {"_set": {"ALGO": "Damped", "TIME": 0.5}}}]
+
+
+def test_edddav_no_algo_all_with_tetrahedron(tmp_path) -> None:
+    _setup_error_run(tmp_path, {"ISMEAR": -5, "ALGO": "Fast"}, "Error EDDDAV: Call to ZHEGV failed")
     handler = VaspErrorHandler()
     assert handler.check(directory=tmp_path)
     actions = handler.correct(directory=tmp_path)["actions"]

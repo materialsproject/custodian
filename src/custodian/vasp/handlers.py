@@ -868,7 +868,11 @@ class VaspErrorHandler(ErrorHandler):
                 ]
 
             # This sometimes comes up with ALGO = Fast. We will switch the ALGO.
-            if _is_potential_only(vi["INCAR"]):
+            # ALGO = All fails with tetrahedron smearing (ISMEAR < 0) and is unusable with
+            # potential-only functionals, so fall back to Normal there.
+            if _is_potential_only(vi["INCAR"]) or (
+                _get_algo(vi["INCAR"]) != "all" and vi["INCAR"].get("ISMEAR", 1) < 0
+            ):
                 if _get_algo(vi["INCAR"]) != "normal":
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
             elif _get_algo(vi["INCAR"]) != "all":
@@ -1522,13 +1526,14 @@ class UnconvergedErrorHandler(ErrorHandler):
             # support these algorithms, but no warning is printed.
             # The ladder is All -> Damped. If ALGO is already Damped, fall through to the mixing settings below.
             if v.incar.get("LHFCALC", False):
-                if v.incar.get("ISMEAR", -1) >= 0 or not 50 <= v.incar.get("IALGO", 38) <= 59:
+                # ALGO = All/Damped fail with tetrahedron smearing (ISMEAR < 0; the default is 1).
+                if v.incar.get("ISMEAR", 1) >= 0:
                     if algo not in {"all", "damped"}:
                         actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
                     # See the VASP manual section on LHFCALC for more information.
                     elif algo == "all":
                         actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Damped", "TIME": 0.5}}})
-                else:
+                elif algo != "normal" or ("ALGO" not in v.incar and 50 <= v.incar.get("IALGO", 38) <= 59):
                     actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
 
             # Ladder from VeryFast to Fast to Normal to All
@@ -2003,9 +2008,11 @@ class NonConvergingErrorHandler(ErrorHandler):
         # Damped is the preferred algorithm for hybrids, so don't switch it back to All (this
         # would also fight UnconvergedErrorHandler, which moves hybrids from All to Damped).
         # I am using "none" here because METAGGA is a string variable and this is the default
+        # Not with tetrahedron smearing (ISMEAR < 0), where ALGO = All fails.
         if (
             (incar.get("LHFCALC", False) or incar.get("METAGGA", "none").lower() != "none")
             and algo not in {"all", "damped"}
+            and incar.get("ISMEAR", 1) >= 0
             and not _is_potential_only(incar)
         ):
             actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "All", "ISEARCH": 1}}})
@@ -2016,7 +2023,9 @@ class NonConvergingErrorHandler(ErrorHandler):
         # expensive algorithms.
         if len(actions) == 0:
             if algo == "veryfast":
-                actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Fast"}}})
+                # Hybrids do not support Fast or VeryFast.
+                faster = "Normal" if incar.get("LHFCALC", False) else "Fast"
+                actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": faster}}})
             elif algo == "fast":
                 actions.append({"dict": "INCAR", "action": {"_set": {"ALGO": "Normal"}}})
             elif algo == "normal" and incar.get("ISMEAR", 1) >= 0 and not _is_potential_only(incar):
