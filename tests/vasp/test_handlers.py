@@ -1597,11 +1597,11 @@ class NonConvergingErrorHandlerTest(MatSciTest):
             "BMIX": 0.0001,
             "AMIX_MAG": 0.8,
             "BMIX_MAG": 0.0001,
-            "ICHARG": 2,
         }
         handler.correct()
         incar = Incar.from_file("INCAR")
         assert all(value == incar[key] for key, value in post_all_corrections.items())
+        assert "ICHARG" not in incar  # there is no CHGCAR to restart from
 
         # linear mixing is the last resort
         assert handler.correct()["actions"] is None
@@ -2000,9 +2000,22 @@ def test_nonconverging_linear_mixing(tmp_path, ispin, expected_mag) -> None:
     assert dct["actions"] == [
         {
             "dict": "INCAR",
-            "action": {"_set": {"ALGO": "Normal", "AMIX": 0.2, "BMIX": 0.0001, **expected_mag, "ICHARG": 2}},
+            "action": {"_set": {"ALGO": "Normal", "AMIX": 0.2, "BMIX": 0.0001, **expected_mag}},
         }
     ]
+
+
+@pytest.mark.parametrize(("initial", "expected"), [({}, 1), ({"ICHARG": 2}, 1), ({"ICHARG": 11}, 11)])
+def test_nonconverging_restarts_from_chgcar(tmp_path, initial, expected) -> None:
+    """The last-resort mixing step keeps the charge density instead of starting from atoms."""
+    shutil.copytree(f"{TEST_FILES}/nonconv", tmp_path, dirs_exist_ok=True)
+    incar = Incar.from_file(tmp_path / "INCAR")
+    incar.update({"ALGO": "All", "ISMEAR": 0} | initial)
+    incar.write_file(tmp_path / "INCAR")
+    (tmp_path / "CHGCAR").write_bytes(b"charge density")
+    assert NonConvergingErrorHandler(nionic_steps=3).correct(directory=str(tmp_path))["actions"]
+    assert Incar.from_file(tmp_path / "INCAR")["ICHARG"] == expected
+    assert (tmp_path / "CHGCAR").read_bytes() == b"charge density"
 
 
 def test_nonconverging_nscf_keeps_icharg(tmp_path) -> None:
