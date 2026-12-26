@@ -1853,6 +1853,76 @@ class LargeSigmaHandler(ErrorHandler):
         return {"errors": ["LargeSigma"], "actions": actions}
 
 
+class LostMagmomErrorHandler(ErrorHandler):
+    """
+    Check if a spin-polarized collinear relaxation has lost all of its magnetic moments.
+    This can happen when the first trial step changes the cell too much. The moments then
+    usually stay at zero, because each ionic step starts from the orbitals of the previous
+    one. The run is repeated from the POSCAR and the MAGMOM of the INCAR with half the POTIM.
+
+    After two corrections per job, a run without moments is accepted. MAGMOM has to be set
+    in the INCAR. The site moments are read from the OUTCAR, so LORBIT has to be set too.
+    Runs with a VTST optimizer (IOPT) are not checked, because they do not use POTIM.
+
+    List this handler before all handlers that continue from the CONTCAR, such as
+    VaspErrorHandler and UnconvergedErrorHandler.
+    """
+
+    is_monitor = True
+    max_num_corrections = 2
+
+    def __init__(self, output_filename: str = "OUTCAR") -> None:
+        """Initialize the handler with the output file to check.
+
+        Args:
+            output_filename (str): This is the OUTCAR file. Change
+                this only if it is different from the default (unlikely).
+        """
+        self.output_filename = output_filename
+
+    def check(self, directory="./") -> bool:
+        """Check for error."""
+        incar = Incar.from_file(os.path.join(directory, "INCAR"))
+        if (
+            incar.get("IBRION") not in {1, 2, 3}
+            or incar.get("IOPT")  # VTST optimizers do not use POTIM
+            or incar.get("ISPIN", 1) != 2
+            or "MAGMOM" not in incar
+            or incar.get("LNONCOLLINEAR", False)
+            or incar.get("LSORBIT", False)
+        ):
+            return False
+
+        try:
+            # One table per ionic step, and the last one again at the end of the run. For a
+            # single atom, a blank line follows instead of the total.
+            magmoms = load_outcar(os.path.join(directory, self.output_filename)).read_table_pattern(
+                header_pattern=r"magnetization \(x\)\s+# of ion[^\n]+\n-+",
+                row_pattern=r"\d+(?:\s+-?\d+\.\d+)*\s+(-?\d+\.\d+)",
+                footer_pattern=r"(?:-{10,}|\n)",
+                postprocess=float,
+                last_one_only=False,
+            )
+            # Same limit for a nonmagnetic site as in pymatgen.io.vasp.sets
+            return bool(np.max(np.abs(magmoms[0])) > 0.02 and np.max(np.abs(magmoms[-1])) <= 0.02)
+        except Exception:
+            # Can't perform check if outcar not valid, or data is missing
+            return False
+
+    def correct(self, directory="./"):
+        """Perform corrections."""
+        backup(VASP_BACKUP_FILES | {self.output_filename}, directory=directory)
+        vi = VaspInput.from_directory(directory)
+        actions = [{"dict": "INCAR", "action": {"_set": {"POTIM": vi["INCAR"].get("POTIM", 0.5) * 0.5}}}]
+        actions += [
+            {"file": file, "action": {"_file_delete": {"mode": "actual"}}} for file in ("CHGCAR", "TAUCAR", "WAVECAR")
+        ]
+        # Other handlers may continue from the CONTCAR, which has the geometry without moments.
+        actions.append({"file": "POSCAR", "action": {"_file_copy": {"dest": "CONTCAR"}}})
+        VaspModder(vi=vi, directory=directory).apply_actions(actions)
+        return {"errors": ["Lost magmom"], "actions": actions}
+
+
 class PotimErrorHandler(ErrorHandler):
     """
     Check if a run has excessively large positive energy changes.
