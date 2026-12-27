@@ -1855,17 +1855,20 @@ class LargeSigmaHandler(ErrorHandler):
 
 class LostMagmomErrorHandler(ErrorHandler):
     """
-    Check if a spin-polarized collinear relaxation has lost all of its magnetic moments.
-    This can happen when the first trial step changes the cell too much. The moments then
-    usually stay at zero, because each ionic step starts from the orbitals of the previous
-    one. The run is repeated from the POSCAR and the MAGMOM of the INCAR with half the POTIM.
+    Check if a spin-polarized collinear relaxation with IBRION = 2 has lost all of its
+    magnetic moments. This is the case if a site moment is above 0.1 muB in the first ionic
+    step and none is in the last complete one. A running job is stopped.
 
-    After two corrections per job, a run without moments is accepted. MAGMOM has to be set
-    in the INCAR. The site moments are read from the OUTCAR, so LORBIT has to be set too.
-    Runs with a VTST optimizer (IOPT) are not checked, because they do not use POTIM.
+    This can happen when the first trial step changes the cell too much. The moments can then
+    stay at zero, because each ionic step starts from the orbitals of the previous one. The
+    run is repeated from the POSCAR and the MAGMOM of the INCAR with half the POTIM.
 
-    List this handler before all handlers that continue from the CONTCAR, such as
-    VaspErrorHandler and UnconvergedErrorHandler.
+    After two corrections per job, a run without moments is accepted. Both corrections count
+    toward max_errors of Custodian, which has to be at least 3 for one job and 5 for two.
+    MAGMOM has to be set in the INCAR. The site moments are read from the OUTCAR, so LORBIT
+    has to be set too.
+
+    List this handler first, so that no other handler corrects the discarded run before it.
     """
 
     is_monitor = True
@@ -1884,8 +1887,7 @@ class LostMagmomErrorHandler(ErrorHandler):
         """Check for error."""
         incar = Incar.from_file(os.path.join(directory, "INCAR"))
         if (
-            incar.get("IBRION") not in {1, 2, 3}
-            or incar.get("IOPT")  # VTST optimizers do not use POTIM
+            incar.get("IBRION") != 2
             or incar.get("ISPIN", 1) != 2
             or "MAGMOM" not in incar
             or incar.get("LNONCOLLINEAR", False)
@@ -1903,8 +1905,8 @@ class LostMagmomErrorHandler(ErrorHandler):
                 postprocess=float,
                 last_one_only=False,
             )
-            # Same limit for a nonmagnetic site as in pymatgen.io.vasp.sets
-            return bool(np.max(np.abs(magmoms[0])) > 0.02 and np.max(np.abs(magmoms[-1])) <= 0.02)
+            # A run that lost its moments can still end with a few 0.01 muB on a site.
+            return bool(np.max(np.abs(magmoms[0])) > 0.1 and np.max(np.abs(magmoms[-1])) <= 0.1)
         except Exception:
             # Can't perform check if outcar not valid, or data is missing
             return False
@@ -1914,11 +1916,15 @@ class LostMagmomErrorHandler(ErrorHandler):
         backup(VASP_BACKUP_FILES | {self.output_filename}, directory=directory)
         vi = VaspInput.from_directory(directory)
         actions = [{"dict": "INCAR", "action": {"_set": {"POTIM": vi["INCAR"].get("POTIM", 0.5) * 0.5}}}]
+        # Without its output, other handlers do not also correct the discarded run.
         actions += [
-            {"file": file, "action": {"_file_delete": {"mode": "actual"}}} for file in ("CHGCAR", "TAUCAR", "WAVECAR")
+            {"file": file, "action": {"_file_delete": {"mode": "actual"}}}
+            for file in ("CHGCAR", "TAUCAR", "WAVECAR", "OSZICAR", "vasprun.xml", self.output_filename)
         ]
-        # Other handlers may continue from the CONTCAR, which has the geometry without moments.
-        actions.append({"file": "POSCAR", "action": {"_file_copy": {"dest": "CONTCAR"}}})
+        actions += [
+            {"file": "vasp.out", "action": {"_file_create": {"content": ""}}},
+            {"file": "POSCAR", "action": {"_file_copy": {"dest": "CONTCAR"}}},
+        ]
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": ["Lost magmom"], "actions": actions}
 
