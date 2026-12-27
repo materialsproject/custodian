@@ -4,8 +4,6 @@ import datetime as dt
 import os
 import re
 import shutil
-import subprocess
-import sys
 import tarfile
 import time
 import warnings
@@ -2846,143 +2844,99 @@ def test_potim_halved(tmp_path) -> None:
     assert Incar.from_file(tmp_path / "INCAR")["POTIM"] == 0.25
 
 
-def _setup_lost_magmom_run(tmp_path: Path, first_magmom: float = 0.41, last_magmom: float = 0.0, **incar) -> None:
-    """Write the INCAR and a real OUTCAR of a relaxation with 3 ionic steps and 2 atoms.
+def _write_lost_magmom_run(directory: Path, magmoms: tuple = (0.41, 0.0, 0.0)) -> None:
+    """Write the outputs of a real relaxation with 3 ionic steps and 2 atoms.
 
-    All moments in this OUTCAR are 0. Those of the first and the last table are replaced by
-    antiparallel moments of the given size, so the total moment is always 0.
+    All moments in this OUTCAR are 0. Those of the second site are replaced by the given ones, one
+    for each ionic step. The last table is printed again at the end of the run.
     """
-    Incar({"IBRION": 2, "ISPIN": 2, "MAGMOM": [1, -1], "POTIM": 0.5, **incar}).write_file(tmp_path / "INCAR")
     with zopen(f"{TEST_FILES}/io/OUTCAR.gz", mode="rt", encoding="utf-8") as file:
         before, *tables = file.read().split("magnetization (x)")
-    for idx, magmom in ((0, first_magmom), (-1, last_magmom)):
-        for site, value in ((1, magmom), (2, -magmom)):
-            tables[idx] = re.sub(rf"(\n +{site} .+ )-?0\.000(?=\n)", rf"\g<1>{value:.3f}", tables[idx], count=1)
-    (tmp_path / "OUTCAR").write_text("magnetization (x)".join([before, *tables]))
-
-
-def test_lost_magmom(tmp_path) -> None:
-    _setup_lost_magmom_run(tmp_path)
-    shutil.copy(f"{TEST_FILES}/POSCAR", tmp_path / "POSCAR")
-    deleted = ("CHGCAR", "TAUCAR", "WAVECAR", "OSZICAR", "vasprun.xml")
-    for file in (*deleted, "CONTCAR", "vasp.out"):
-        (tmp_path / file).write_text("from the run without moments")
-    handler = LostMagmomErrorHandler()
-    assert handler.check(directory=str(tmp_path))
-    dct = handler.correct(directory=str(tmp_path))
-    assert dct["errors"] == ["Lost magmom"]
-    assert dct["actions"][0] == {"dict": "INCAR", "action": {"_set": {"POTIM": 0.25}}}
-    incar = Incar.from_file(tmp_path / "INCAR")
-    assert incar["POTIM"] == 0.25
-    assert incar["MAGMOM"] == [1, -1]
-    assert not any((tmp_path / file).exists() for file in (*deleted, "OUTCAR"))
-    assert (tmp_path / "vasp.out").read_text() == ""
-    poscar = Path(f"{TEST_FILES}/POSCAR").read_text()
-    assert (tmp_path / "POSCAR").read_text() == (tmp_path / "CONTCAR").read_text() == poscar
-    assert (tmp_path / "error.1.tar.gz").is_file()
+    for idx, magmom in enumerate((*magmoms, magmoms[-1])):
+        tables[idx] = re.sub(r"(\n +2 .+ )-?0\.000(?=\n)", rf"\g<1>{magmom:.3f}", tables[idx], count=1)
+    (directory / "OUTCAR").write_text("magnetization (x)".join([before, *tables]))
+    with zopen(f"{TEST_FILES}/io/vasprun.xml.gz", mode="rt", encoding="utf-8") as file:
+        (directory / "vasprun.xml").write_text(file.read())
 
 
 def test_lost_magmom_in_custodian(tmp_path) -> None:
-    """A running job without moments is stopped, and the third job without moments is accepted.
-
-    The second job ends by itself. The other handlers must not correct it as well.
-    """
-    _setup_lost_magmom_run(tmp_path)
-    outcar = (tmp_path / "OUTCAR").read_text()
-    for file in ("KPOINTS", "POSCAR", "POTCAR.gz"):
-        shutil.copy(f"{TEST_FILES}/unconverged/{file}", tmp_path)
+    """The moments are lost in all three runs. The last one is accepted."""
+    Incar({"IBRION": 2, "ICHARG": 1, "ISPIN": 2, "MAGMOM": [1, -1]}).write_file(tmp_path / "INCAR")
     runs = []
 
     class RelaxJob(Job):
-        name = "relax"
-
         def setup(self, directory="./") -> None:
             pass
 
-        def run(self, directory="./"):
-            Path(f"{directory}/OUTCAR").write_text(outcar)
-            if len(runs) < 2:
-                shutil.copy(f"{TEST_FILES}/potim/OSZICAR", directory)
-                shutil.copy(f"{TEST_FILES}/unconverged/vasprun.xml.ionic", f"{directory}/vasprun.xml")
-            incar = Incar.from_file(f"{directory}/INCAR")
-            process = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({0 if runs else 30})"])
-            if runs:
-                process.wait()
-            runs.append((incar["IBRION"], incar["POTIM"], process))
-            return process
+        def run(self, directory="./") -> None:
+            runs.append((Incar.from_file(tmp_path / "INCAR"), {file.name for file in tmp_path.glob("*CAR")}))
+            _write_lost_magmom_run(tmp_path)
+            shutil.copy(f"{TEST_FILES}/POSCAR", tmp_path / "CONTCAR")
+            for file in ("CHGCAR", "TAUCAR", "WAVECAR"):
+                (tmp_path / file).touch()
 
         def postprocess(self, directory="./") -> None:
             pass
 
-    handlers = [LostMagmomErrorHandler(), PotimErrorHandler(), UnconvergedErrorHandler()]
-    Custodian(
-        handlers, [RelaxJob()], max_errors=3, polling_time_step=0.1, monitor_freq=1, directory=str(tmp_path)
-    ).run()
-    assert [(ibrion, potim, process.returncode != 0) for ibrion, potim, process in runs] == [
-        (2, 0.5, True),
-        (2, 0.25, False),
-        (2, 0.125, False),
-    ]
+    Custodian([LostMagmomErrorHandler()], [RelaxJob()], max_errors=5, directory=str(tmp_path)).run()
+    assert len(runs) == 3
+    for (incar, files), potim in zip(runs[1:], (0.25, 0.125), strict=True):
+        assert incar == {"IBRION": 2, "ISPIN": 2, "MAGMOM": [1, -1], "POTIM": potim}
+        assert files == {"CONTCAR", "INCAR", "OUTCAR", "POSCAR"}
+    assert (tmp_path / "error.2.tar.gz").is_file()
 
 
-@pytest.mark.parametrize(("last_magmom", "lost"), [("0.000", True), ("-2.000", False)])
-def test_lost_magmom_single_atom(tmp_path, last_magmom, lost) -> None:
+@pytest.mark.parametrize(
+    ("magmoms", "lost"),
+    [
+        ((2.334, 0.312, 0.1), True),  # moments of at most 0.1 muB count as lost
+        ((2.334, 0.312, 0.101), False),
+        ((0.41, 0.0, 0.38), False),  # moments that come back
+        ((0.1, 0.0, 0.0), False),  # no moments from the start
+    ],
+)
+def test_lost_magmom(tmp_path, magmoms, lost) -> None:
+    _write_lost_magmom_run(tmp_path, magmoms)
+    assert LostMagmomErrorHandler().check(directory=str(tmp_path)) is lost
+
+
+@pytest.mark.parametrize("last_magmom", ["0.000", "-2.000"])
+def test_lost_magmom_single_atom(tmp_path, last_magmom) -> None:
     """VASP prints no total for a single atom."""
-    _setup_lost_magmom_run(tmp_path, MAGMOM=[-2.2])
+    _write_lost_magmom_run(tmp_path)
     before = (tmp_path / "OUTCAR").read_text().split("magnetization (x)")[0]
     table = "magnetization (x)\n\n# of ion       s       p       d       tot\n" + "-" * 42
     table += "\n    1       -0.007  -0.038   0.000   {}\n \n"
     (tmp_path / "OUTCAR").write_text(before + table.format("-2.215") + table.format(last_magmom))
-    assert LostMagmomErrorHandler().check(directory=str(tmp_path)) is lost
-
-
-def test_lost_magmom_no_magmom_in_incar(tmp_path) -> None:
-    """Without MAGMOM, the moments may come from a WAVECAR or CHGCAR, which the correction deletes."""
-    _setup_lost_magmom_run(tmp_path)
-    incar = Incar.from_file(tmp_path / "INCAR")
-    del incar["MAGMOM"]
-    incar.write_file(tmp_path / "INCAR")
-    assert not LostMagmomErrorHandler().check(directory=str(tmp_path))
-
-
-def test_lost_magmom_limit(tmp_path) -> None:
-    """Moments of at most 0.1 muB count as lost."""
-    _setup_lost_magmom_run(tmp_path, last_magmom=0.1)
-    assert LostMagmomErrorHandler().check(directory=str(tmp_path))
+    assert LostMagmomErrorHandler().check(directory=str(tmp_path)) is (last_magmom == "0.000")
 
 
 @pytest.mark.parametrize(
-    "run",
+    ("tags", "lost"),
     [
-        {"last_magmom": 0.38},
-        {"last_magmom": 0.101},  # just above the limit of 0.1
-        {"first_magmom": 0.1},
-        {"ISPIN": 1},
-        {"IBRION": 1},
-        {"LSORBIT": True, "MAGMOM": [0, 0, 1, 0, 0, -1]},
-        {"LNONCOLLINEAR": True, "MAGMOM": [0, 0, 1, 0, 0, -1]},
+        ({}, True),
+        ({"IBRION": 1}, True),
+        ({"IBRION": 0}, False),
+        ({"ISPIN": 1}, False),
+        ({"LORBIT": 10}, False),
+        ({"LSORBIT": True}, False),
+        ({"LNONCOLLINEAR": True}, False),
     ],
     ids=str,
 )
-def test_lost_magmom_not_flagged(tmp_path, run) -> None:
-    _setup_lost_magmom_run(tmp_path, **run)
+def test_lost_magmom_tags(tmp_path, monkeypatch, tags, lost) -> None:
+    _write_lost_magmom_run(tmp_path)
+    vasprun = SimpleNamespace(incar={"IBRION": 2, "ISPIN": 2, "LORBIT": 11, **tags})
+    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
+    assert LostMagmomErrorHandler().check(directory=str(tmp_path)) is lost
+
+
+def test_lost_magmom_stopped_run(tmp_path) -> None:
+    """A run that was stopped has an incomplete vasprun.xml. Other handlers restart it."""
+    _write_lost_magmom_run(tmp_path)
+    vasprun = tmp_path / "vasprun.xml"
+    vasprun.write_text(vasprun.read_text()[:100_000])
     assert not LostMagmomErrorHandler().check(directory=str(tmp_path))
-
-
-def test_lost_magmom_incomplete_outcar(tmp_path) -> None:
-    """Only complete tables count, so a missing, empty, or partly written OUTCAR is not an error."""
-    _setup_lost_magmom_run(tmp_path)
-    outcar = tmp_path / "OUTCAR"
-    first, second, _ = outcar.read_text().split("magnetization (x)", maxsplit=2)
-    handler = LostMagmomErrorHandler()
-    # the second table ends after its first row
-    for text in (f"{first}magnetization (x){second}magnetization (x)\n \n# of ion  tot\n-----\n    1    0.000\n", ""):
-        outcar.write_text(text)
-        tracked_lru_cache.tracked_cache_clear()
-        assert not handler.check(directory=str(tmp_path))
-    outcar.unlink()
-    tracked_lru_cache.tracked_cache_clear()
-    assert not handler.check(directory=str(tmp_path))
 
 
 def test_frozen_job_check(tmp_path) -> None:

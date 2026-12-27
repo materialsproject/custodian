@@ -1855,50 +1855,35 @@ class LargeSigmaHandler(ErrorHandler):
 
 class LostMagmomErrorHandler(ErrorHandler):
     """
-    Check if a spin-polarized collinear relaxation with IBRION = 2 has lost all of its
-    magnetic moments. This is the case if a site moment is above 0.1 muB in the first ionic
-    step and none is in the last complete one. A running job is stopped.
+    Check if a spin-polarized collinear relaxation has lost all of its magnetic moments. This is
+    the case if a site moment is above 0.1 muB in the first ionic step and none is in the last one.
 
-    This can happen when the first trial step changes the cell too much. The moments can then
-    stay at zero, because each ionic step starts from the orbitals of the previous one. The
-    run is repeated from the POSCAR and the MAGMOM of the INCAR with half the POTIM.
+    Each ionic step starts from the orbitals of the previous one. So moments that vanish can stay
+    at zero, even if the final structure is magnetic. The relaxation therefore continues from the
+    CONTCAR with new orbitals, the initial moments (MAGMOM), and half the POTIM. The result is
+    accepted if the first ionic step then has no moments, or after two corrections.
 
-    After two corrections per job, a run without moments is accepted. Both corrections count
-    toward max_errors of Custodian, which has to be at least 3 for one job and 5 for two.
-    MAGMOM has to be set in the INCAR. The site moments are read from the OUTCAR, so LORBIT
-    has to be set too.
-
-    List this handler first, so that no other handler corrects the discarded run before it.
+    The site moments are read from the OUTCAR, so LORBIT has to be at least 11.
     """
 
-    is_monitor = True
+    is_monitor = False
     max_num_corrections = 2
-
-    def __init__(self, output_filename: str = "OUTCAR") -> None:
-        """Initialize the handler with the output file to check.
-
-        Args:
-            output_filename (str): This is the OUTCAR file. Change
-                this only if it is different from the default (unlikely).
-        """
-        self.output_filename = output_filename
 
     def check(self, directory="./") -> bool:
         """Check for error."""
-        incar = Incar.from_file(os.path.join(directory, "INCAR"))
-        if (
-            incar.get("IBRION") != 2
-            or incar.get("ISPIN", 1) != 2
-            or "MAGMOM" not in incar
-            or incar.get("LNONCOLLINEAR", False)
-            or incar.get("LSORBIT", False)
-        ):
-            return False
-
         try:
-            # One table per ionic step, and the last one again at the end of the run. For a
-            # single atom, a blank line follows instead of the total.
-            magmoms = load_outcar(os.path.join(directory, self.output_filename)).read_table_pattern(
+            # The vasprun.xml of a run that was stopped is incomplete and cannot be read.
+            incar = load_vasprun(os.path.join(directory, "vasprun.xml")).incar
+            if (
+                incar.get("IBRION") not in {1, 2, 3}
+                or incar.get("ISPIN", 1) != 2
+                or incar.get("LORBIT", 0) < 11
+                or incar.get("LNONCOLLINEAR", False)
+                or incar.get("LSORBIT", False)
+            ):
+                return False
+            # One table per ionic step. For a single atom, a blank line follows instead of the total.
+            magmoms = load_outcar(os.path.join(directory, "OUTCAR")).read_table_pattern(
                 header_pattern=r"magnetization \(x\)\s+# of ion[^\n]+\n-+",
                 row_pattern=r"\d+(?:\s+-?\d+\.\d+)*\s+(-?\d+\.\d+)",
                 footer_pattern=r"(?:-{10,}|\n)",
@@ -1908,23 +1893,22 @@ class LostMagmomErrorHandler(ErrorHandler):
             # A run that lost its moments can still end with a few 0.01 muB on a site.
             return bool(np.max(np.abs(magmoms[0])) > 0.1 and np.max(np.abs(magmoms[-1])) <= 0.1)
         except Exception:
-            # Can't perform check if outcar not valid, or data is missing
+            # Can't perform check if the outputs are not valid, or data is missing
             return False
 
     def correct(self, directory="./"):
         """Perform corrections."""
-        backup(VASP_BACKUP_FILES | {self.output_filename}, directory=directory)
+        backup(VASP_BACKUP_FILES, directory=directory)
         vi = VaspInput.from_directory(directory)
-        actions = [{"dict": "INCAR", "action": {"_set": {"POTIM": vi["INCAR"].get("POTIM", 0.5) * 0.5}}}]
-        # Without its output, other handlers do not also correct the discarded run.
-        actions += [
-            {"file": file, "action": {"_file_delete": {"mode": "actual"}}}
-            for file in ("CHGCAR", "TAUCAR", "WAVECAR", "OSZICAR", "vasprun.xml", self.output_filename)
+        actions = [
+            {"dict": "INCAR", "action": {"_set": {"POTIM": vi["INCAR"].get("POTIM", 0.5) * 0.5}}},
+            {"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}},
+            {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+            {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
+            {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
         ]
-        actions += [
-            {"file": "vasp.out", "action": {"_file_create": {"content": ""}}},
-            {"file": "POSCAR", "action": {"_file_copy": {"dest": "CONTCAR"}}},
-        ]
+        if "ICHARG" in vi["INCAR"]:  # the CHGCAR is deleted
+            actions.append({"dict": "INCAR", "action": {"_unset": {"ICHARG": 1}}})
         VaspModder(vi=vi, directory=directory).apply_actions(actions)
         return {"errors": ["Lost magmom"], "actions": actions}
 
