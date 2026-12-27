@@ -1296,7 +1296,6 @@ class AliasingErrorHandler(ErrorHandler):
 
     def check(self, directory="./"):
         """Check for error."""
-        incar = Incar.from_file(os.path.join(directory, "INCAR"))
         self.errors = set()
         with open(os.path.join(directory, self.output_filename)) as file:
             for line in file:
@@ -1304,12 +1303,6 @@ class AliasingErrorHandler(ErrorHandler):
                 for err, msgs in AliasingErrorHandler.error_msgs.items():
                     for msg in msgs:
                         if line.find(msg) != -1:
-                            # this checks if we want to run a charged
-                            # computation (e.g., defects) if yes we don't
-                            # want to kill it because there is a change in e-
-                            # density (brmix error)
-                            if err == "brmix" and "NELECT" in incar:
-                                continue
                             self.errors.add(err)
         return len(self.errors) > 0
 

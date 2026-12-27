@@ -709,6 +709,22 @@ class AliasingErrorHandlerTest(MatSciTest):
         assert dct["errors"] == ["aliasing_incar"]
         assert dct["actions"] == [{"action": {"_unset": {"NGY": 1, "NGZ": 1}}, "dict": "INCAR"}]
 
+    def test_check_without_incar_and_ignores_brmix(self) -> None:
+        os.remove("INCAR")
+
+        handler = AliasingErrorHandler("vasp.aliasing")
+        assert handler.check() is True
+        assert handler.errors == {"aliasing"}
+
+        handler = AliasingErrorHandler("vasp.aliasing_incar")
+        assert handler.check() is True
+        assert handler.errors == {"aliasing_incar"}
+
+        Path("vasp.brmix").write_text("BRMIX: very serious problems\n", encoding="utf-8")
+        handler = AliasingErrorHandler("vasp.brmix")
+        assert handler.check() is False
+        assert handler.errors == set()
+
 
 class UnconvergedErrorHandlerTest(MatSciTest):
     @pytest.fixture(autouse=True)
