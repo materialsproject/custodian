@@ -1860,10 +1860,12 @@ class LostMagmomErrorHandler(ErrorHandler):
 
     Each ionic step starts from the orbitals of the previous one. So moments that vanish can stay
     at zero, even if the final structure is magnetic. The relaxation therefore continues from the
-    CONTCAR with new orbitals, the initial moments (MAGMOM), and half the POTIM. The result is
-    accepted if the first ionic step then has no moments, or after two corrections.
+    CONTCAR with new orbitals, the initial moments (MAGMOM), and half the POTIM (0.25 if it is not
+    set). The result is accepted if the first ionic step then has no moments, or after two
+    corrections. Both count toward max_errors, which has to be at least 3 to allow two corrections.
 
-    The site moments are read from the OUTCAR, so LORBIT has to be at least 11.
+    IBRION has to be 1 or 2. The site moments are read from the OUTCAR, so LORBIT has to be at
+    least 11.
     """
 
     is_monitor = False
@@ -1872,18 +1874,20 @@ class LostMagmomErrorHandler(ErrorHandler):
     def check(self, directory="./") -> bool:
         """Check for error."""
         try:
-            # The vasprun.xml of a run that was stopped is incomplete and cannot be read.
-            incar = load_vasprun(os.path.join(directory, "vasprun.xml")).incar
+            incar = Incar.from_file(os.path.join(directory, "INCAR"))
             if (
-                incar.get("IBRION") not in {1, 2, 3}
+                incar.get("IBRION") not in {1, 2}
                 or incar.get("ISPIN", 1) != 2
                 or incar.get("LORBIT", 0) < 11
                 or incar.get("LNONCOLLINEAR", False)
                 or incar.get("LSORBIT", False)
             ):
                 return False
+            outcar = load_outcar(os.path.join(directory, "OUTCAR"))
+            if "Elapsed time (sec)" not in outcar.run_stats:  # the run did not finish
+                return False
             # One table per ionic step. For a single atom, a blank line follows instead of the total.
-            magmoms = load_outcar(os.path.join(directory, "OUTCAR")).read_table_pattern(
+            magmoms = outcar.read_table_pattern(
                 header_pattern=r"magnetization \(x\)\s+# of ion[^\n]+\n-+",
                 row_pattern=r"\d+(?:\s+-?\d+\.\d+)*\s+(-?\d+\.\d+)",
                 footer_pattern=r"(?:-{10,}|\n)",

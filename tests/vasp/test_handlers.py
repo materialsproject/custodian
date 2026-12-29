@@ -2845,7 +2845,7 @@ def test_potim_halved(tmp_path) -> None:
 
 
 def _write_lost_magmom_run(directory: Path, magmoms: tuple = (0.41, 0.0, 0.0)) -> None:
-    """Write the outputs of a real relaxation with 3 ionic steps and 2 atoms.
+    """Write the OUTCAR of a real relaxation with 3 ionic steps and 2 atoms, and an INCAR if missing.
 
     All moments in this OUTCAR are 0. Those of the second site are replaced by the given ones, one
     for each ionic step. The last table is printed again at the end of the run.
@@ -2855,13 +2855,14 @@ def _write_lost_magmom_run(directory: Path, magmoms: tuple = (0.41, 0.0, 0.0)) -
     for idx, magmom in enumerate((*magmoms, magmoms[-1])):
         tables[idx] = re.sub(r"(\n +2 .+ )-?0\.000(?=\n)", rf"\g<1>{magmom:.3f}", tables[idx], count=1)
     (directory / "OUTCAR").write_text("magnetization (x)".join([before, *tables]))
-    with zopen(f"{TEST_FILES}/io/vasprun.xml.gz", mode="rt", encoding="utf-8") as file:
-        (directory / "vasprun.xml").write_text(file.read())
+    if not (directory / "INCAR").is_file():
+        Incar({"IBRION": 2, "ISPIN": 2, "LORBIT": 11}).write_file(directory / "INCAR")
 
 
 def test_lost_magmom_in_custodian(tmp_path) -> None:
     """The moments are lost in all three runs. The last one is accepted."""
-    Incar({"IBRION": 2, "ICHARG": 1, "ISPIN": 2, "MAGMOM": [1, -1]}).write_file(tmp_path / "INCAR")
+    tags = {"IBRION": 2, "ISPIN": 2, "LORBIT": 11, "MAGMOM": [1, -1]}
+    Incar({**tags, "ICHARG": 1}).write_file(tmp_path / "INCAR")
     runs = []
 
     class RelaxJob(Job):
@@ -2881,7 +2882,7 @@ def test_lost_magmom_in_custodian(tmp_path) -> None:
     Custodian([LostMagmomErrorHandler()], [RelaxJob()], max_errors=5, directory=str(tmp_path)).run()
     assert len(runs) == 3
     for (incar, files), potim in zip(runs[1:], (0.25, 0.125), strict=True):
-        assert incar == {"IBRION": 2, "ISPIN": 2, "MAGMOM": [1, -1], "POTIM": potim}
+        assert incar == {**tags, "POTIM": potim}
         assert files == {"CONTCAR", "INCAR", "OUTCAR", "POSCAR"}
     assert (tmp_path / "error.2.tar.gz").is_file()
 
@@ -2907,7 +2908,8 @@ def test_lost_magmom_single_atom(tmp_path, last_magmom) -> None:
     before = (tmp_path / "OUTCAR").read_text().split("magnetization (x)")[0]
     table = "magnetization (x)\n\n# of ion       s       p       d       tot\n" + "-" * 42
     table += "\n    1       -0.007  -0.038   0.000   {}\n \n"
-    (tmp_path / "OUTCAR").write_text(before + table.format("-2.215") + table.format(last_magmom))
+    tables = table.format("-2.215") + table.format(last_magmom)
+    (tmp_path / "OUTCAR").write_text(before + tables + "Elapsed time (sec): 1.0")
     assert LostMagmomErrorHandler().check(directory=str(tmp_path)) is (last_magmom == "0.000")
 
 
@@ -2917,6 +2919,7 @@ def test_lost_magmom_single_atom(tmp_path, last_magmom) -> None:
         ({}, True),
         ({"IBRION": 1}, True),
         ({"IBRION": 0}, False),
+        ({"IBRION": 3}, False),
         ({"ISPIN": 1}, False),
         ({"LORBIT": 10}, False),
         ({"LSORBIT": True}, False),
@@ -2924,19 +2927,31 @@ def test_lost_magmom_single_atom(tmp_path, last_magmom) -> None:
     ],
     ids=str,
 )
-def test_lost_magmom_tags(tmp_path, monkeypatch, tags, lost) -> None:
+def test_lost_magmom_tags(tmp_path, tags, lost) -> None:
+    Incar({"IBRION": 2, "ISPIN": 2, "LORBIT": 11, **tags}).write_file(tmp_path / "INCAR")
     _write_lost_magmom_run(tmp_path)
-    vasprun = SimpleNamespace(incar={"IBRION": 2, "ISPIN": 2, "LORBIT": 11, **tags})
-    monkeypatch.setattr("custodian.vasp.handlers.load_vasprun", lambda _path: vasprun)
     assert LostMagmomErrorHandler().check(directory=str(tmp_path)) is lost
 
 
-def test_lost_magmom_stopped_run(tmp_path) -> None:
-    """A run that was stopped has an incomplete vasprun.xml. Other handlers restart it."""
+@pytest.mark.parametrize("first_line", ["", "LCALCPOL = T\n"])
+def test_lost_magmom_stopped_run(tmp_path, first_line) -> None:
+    """The OUTCAR of a killed run has no timing. With LCALCPOL, pymatgen raises a RuntimeError."""
     _write_lost_magmom_run(tmp_path)
-    vasprun = tmp_path / "vasprun.xml"
-    vasprun.write_text(vasprun.read_text()[:100_000])
+    outcar = tmp_path / "OUTCAR"
+    outcar.write_text(first_line + outcar.read_text().split("General timing")[0])
     assert not LostMagmomErrorHandler().check(directory=str(tmp_path))
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_lost_magmom_and_unconverged(tmp_path, order) -> None:
+    """The order of the two handlers does not change the new input."""
+    _write_lost_magmom_run(tmp_path)
+    shutil.copy(f"{TEST_FILES}/unconverged/vasprun.xml.ionic", tmp_path / "vasprun.xml")
+    shutil.copy(f"{TEST_FILES}/POSCAR", tmp_path / "CONTCAR")
+    for handler in (LostMagmomErrorHandler(), UnconvergedErrorHandler())[::order]:
+        assert handler.check(directory=str(tmp_path))
+        handler.correct(directory=str(tmp_path))
+    assert Incar.from_file(tmp_path / "INCAR") == {"IBRION": 1, "ISPIN": 2, "LORBIT": 11, "POTIM": 0.25}
 
 
 def test_frozen_job_check(tmp_path) -> None:
