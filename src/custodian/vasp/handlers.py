@@ -1853,6 +1853,70 @@ class LargeSigmaHandler(ErrorHandler):
         return {"errors": ["LargeSigma"], "actions": actions}
 
 
+class LostMagmomErrorHandler(ErrorHandler):
+    """
+    Check if a spin-polarized collinear relaxation has lost all of its magnetic moments. This is
+    the case if a site moment is above 0.1 muB in the first ionic step and none is in the last one.
+
+    Each ionic step starts from the orbitals of the previous one. So moments that vanish can stay
+    at zero, even if the final structure is magnetic. The relaxation therefore continues from the
+    CONTCAR with new orbitals, the initial moments (MAGMOM), and half the POTIM (0.25 if it is not
+    set). The result is accepted if the first ionic step then has no moments, or after two
+    corrections. Both count toward max_errors, which has to be at least 3 to allow two corrections.
+
+    IBRION has to be 1 or 2. The site moments are read from the OUTCAR, so LORBIT has to be at
+    least 11.
+    """
+
+    is_monitor = False
+    max_num_corrections = 2
+
+    def check(self, directory="./") -> bool:
+        """Check for error."""
+        try:
+            incar = Incar.from_file(os.path.join(directory, "INCAR"))
+            if (
+                incar.get("IBRION") not in {1, 2}
+                or incar.get("ISPIN", 1) != 2
+                or incar.get("LORBIT", 0) < 11
+                or incar.get("LNONCOLLINEAR", False)
+                or incar.get("LSORBIT", False)
+            ):
+                return False
+            outcar = load_outcar(os.path.join(directory, "OUTCAR"))
+            if "Elapsed time (sec)" not in outcar.run_stats:  # the run did not finish
+                return False
+            # One table per ionic step. For a single atom, a blank line follows instead of the total.
+            magmoms = outcar.read_table_pattern(
+                header_pattern=r"magnetization \(x\)\s+# of ion[^\n]+\n-+",
+                row_pattern=r"\d+(?:\s+-?\d+\.\d+)*\s+(-?\d+\.\d+)",
+                footer_pattern=r"(?:-{10,}|\n)",
+                postprocess=float,
+                last_one_only=False,
+            )
+            # A run that lost its moments can still end with a few 0.01 muB on a site.
+            return bool(np.max(np.abs(magmoms[0])) > 0.1 and np.max(np.abs(magmoms[-1])) <= 0.1)
+        except Exception:
+            # Can't perform check if the outputs are not valid, or data is missing
+            return False
+
+    def correct(self, directory="./"):
+        """Perform corrections."""
+        backup(VASP_BACKUP_FILES, directory=directory)
+        vi = VaspInput.from_directory(directory)
+        actions = [
+            {"dict": "INCAR", "action": {"_set": {"POTIM": vi["INCAR"].get("POTIM", 0.5) * 0.5}}},
+            {"file": "CONTCAR", "action": {"_file_copy": {"dest": "POSCAR"}}},
+            {"file": "CHGCAR", "action": {"_file_delete": {"mode": "actual"}}},
+            {"file": "TAUCAR", "action": {"_file_delete": {"mode": "actual"}}},
+            {"file": "WAVECAR", "action": {"_file_delete": {"mode": "actual"}}},
+        ]
+        if "ICHARG" in vi["INCAR"]:  # the CHGCAR is deleted
+            actions.append({"dict": "INCAR", "action": {"_unset": {"ICHARG": 1}}})
+        VaspModder(vi=vi, directory=directory).apply_actions(actions)
+        return {"errors": ["Lost magmom"], "actions": actions}
+
+
 class PotimErrorHandler(ErrorHandler):
     """
     Check if a run has excessively large positive energy changes.
